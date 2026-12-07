@@ -10,3 +10,6 @@ screenshots/.electron-user-data/
 
 # 本地临时诊断脚本
 tools/_*.js
+
+# 网页版构建产物（npm run build:web 生成，不入库）
+web/

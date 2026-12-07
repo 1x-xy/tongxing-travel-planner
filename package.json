@@ -9,6 +9,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node tests/run-tests.js",
+    "build:web": "node tools/build-web.js",
     "dist": "electron-builder --win --x64"
   },
   "build": {

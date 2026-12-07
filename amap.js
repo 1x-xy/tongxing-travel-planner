@@ -1,8 +1,13 @@
-'use strict';
-
 /* 高德 Web 服务数据源（可选）。
-   密钥只保存在主进程本地 SQLite，不通过 contextBridge 下发到页面；
-   所有请求由主进程发出，前端只拿到结果。失败/未配置时由调用方降级到内置数据。 */
+   桌面端：密钥保存在主进程本地 SQLite，所有请求由主进程发出，页面只拿结果。
+   网页端：同一份逻辑在浏览器里直接请求（高德返回 Access-Control-Allow-Origin: *）。
+   失败或未配置时由调用方降级到内置数据。 */
+(function (root, factory) {
+  var api = factory();
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else if (root) root.TX_AMAP = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+'use strict';
 
 const HOST = 'https://restapi.amap.com/v3';
 
@@ -19,7 +24,8 @@ function builtinKeySet() {
 function keyOf(database) {
   const saved = String((database && database.getSetting('amap.key')) || '').trim();
   if (saved) return saved;
-  const env = String(process.env.AMAP_KEY || '').trim();
+  // 浏览器里没有 process，取不到就回落内置 Key
+  const env = String((typeof process !== 'undefined' && process.env && process.env.AMAP_KEY) || '').trim();
   if (env) return env;
   return builtinKey;
 }
@@ -178,4 +184,5 @@ async function test(database) {
   return { ok: true, sample: (body.pois || [])[0] && body.pois[0].name };
 }
 
-module.exports = { hasKey, keyOf, setBuiltinKey, builtinKeySet, around, geocode, direction, test, normalizePOI, guessKind, NEARBY_TYPES };
+return { hasKey, keyOf, setBuiltinKey, builtinKeySet, around, geocode, direction, test, normalizePOI, guessKind, NEARBY_TYPES };
+});

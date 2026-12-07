@@ -1,6 +1,26 @@
+/* 行程解读：把已确定的路线交给 OpenAI 兼容接口，返回结构化中文说明。
+   桌面端在主进程调用（密钥不下发页面）；网页端在浏览器直接调用（用户自己的密钥存本地）。
+   同一份 prompt 构造与解析逻辑两端复用。 */
+(function (root, factory) {
+  var api = factory();
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else if (root) root.TX_AI = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
 'use strict';
 
-const { randomUUID } = require('node:crypto');
+const randomUUID = (function () {
+  // 必须包一层：Node 的 crypto.randomUUID 依赖 this 指向 crypto 对象
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return function () { return crypto.randomUUID(); };
+  }
+  try {
+    const nodeCrypto = require('node:crypto');
+    return function () { return nodeCrypto.randomUUID(); };
+  } catch (e) { /* 浏览器环境无 require */ }
+  return function () {
+    return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  };
+})();
 
 function compactPlan(plan) {
   return {
@@ -163,4 +183,5 @@ async function testAI(settings, database) {
   return { ok: true, model: insight.model, preview: insight.overview };
 }
 
-module.exports = { callAI, testAI, buildPrompt, normalizeBaseUrl, parseContent };
+return { callAI, testAI, buildPrompt, normalizeBaseUrl, parseContent };
+});

@@ -2,6 +2,8 @@
 (function () {
   'use strict';
   var D = window.TX_DATA, TX = window.TX;
+  // 网页版由 web-adapter.js 打标记；桌面端为 false，文案按环境分别说明
+  var IS_WEB = !!window.TX_WEB;
   var app = document.getElementById('app');
   var toastEl = document.getElementById('toast');
   var modalRoot = document.getElementById('modal-root');
@@ -1140,7 +1142,7 @@
     state.amap.key = s.key || '';
     state.amap.builtin = !!s.builtin;
     showModal('<h3>高德地图数据（可选）</h3>' +
-      '<p class="m-sub">填入高德开放平台的「Web 服务 Key」后，每个站点会自动补充附近 1–2 公里的真实店铺、饭馆和小店。Key 由主进程加密保存在本机，不会发给任何同伴。</p>' +
+      '<p class="m-sub">填入高德开放平台的「Web 服务 Key」后，每个站点会自动补充附近 1–2 公里的真实店铺、饭馆和小店。' + (IS_WEB ? 'Key 保存在本机浏览器，不会上传到服务器。' : 'Key 由主进程加密保存在本机，不会发给任何同伴。') + '</p>' +
       (s.builtin ? '<div class="hint">当前正在使用应用内置的高德 Key，装完即开箱可用。想换成本人自己的 Key，填在下面保存即可覆盖；留空保存则继续用内置 Key。</div>' : '') +
       '<div class="form-row"><label class="field-label">高德 Web 服务 Key</label>' +
       '<input class="input" id="amap-key" type="password" value="' + esc(s.key || '') + '" placeholder="在此粘贴 Key" autocomplete="off"></div>' +
@@ -1169,7 +1171,7 @@
       state.amap.keySet = !!s.keySet;
       state.amap.key = s.key || '';
       state.amap.status = 'idle';
-      toast(key ? '高德 Key 已保存到本机' : '已清空高德 Key，将使用内置数据');
+      toast(key ? '高德 Key 已保存' : '已清空高德 Key，将使用内置数据');
     } catch (e) { toast('保存失败：' + String(e && e.message || e), true); }
   }
   async function testAmapSettings() {
@@ -1299,7 +1301,7 @@
     try { s = await window.txDesktop.getSettings(); }
     catch (e) { toast('读取 AI 设置失败', true); return; }
     showModal('<h3>AI 服务设置</h3>' +
-      '<p class="m-sub">支持 OpenAI 兼容的 chat completions 接口。密钥写入本机 SQLite，由主进程保存与调用，不会下发到页面或其他成员。</p>' +
+      '<p class="m-sub">支持 OpenAI 兼容的 chat completions 接口。' + (IS_WEB ? '密钥只存在你自己的浏览器里，每次请求由浏览器直接发往你填写的服务地址；接口需要允许网页跨域调用。' : '密钥写入本机 SQLite，由主进程保存与调用，不会下发到页面或其他成员。') + '</p>' +
       '<div class="form-row"><label class="field-label">接口根地址</label>' +
       '<input class="input" id="ai-base-url" value="' + esc(s.baseUrl || '') + '" placeholder="https://api.openai.com/v1"></div>' +
       '<div class="form-row"><label class="field-label">模型名称</label>' +
@@ -1321,7 +1323,7 @@
     try {
       await window.txDesktop.setSettings({ baseUrl: baseUrl, model: model, apiKey: apiKey });
       closeModal();
-      state.aiNotice = 'AI 设置已保存到本机 SQLite';
+      state.aiNotice = IS_WEB ? 'AI 设置已保存到本机浏览器' : 'AI 设置已保存到本机 SQLite';
       render();
       toast('AI 设置已保存');
     } catch (e) { toast('保存失败：' + String(e && e.message || e), true); }
@@ -1417,17 +1419,17 @@
       }
       case 'show-rooms': state.view = 'home'; render(); window.scrollTo(0, 0); toast('房间列表在首页右下角'); break;
       case 'show-help':
-        showModal('<h3>怎么用</h3><p class="m-sub">这是可安装的桌面应用，房间、成员、方案版本和 AI 调用记录都保存在本机 SQLite 数据库。</p>' +
+        showModal('<h3>怎么用</h3><p class="m-sub">' + (IS_WEB ? '这是可以直接打开的网页版，房间、成员、方案版本和 AI 调用记录都保存在你自己的浏览器里。' : '这是可安装的桌面应用，房间、成员、方案版本和 AI 调用记录都保存在本机 SQLite 数据库。') + '</p>' +
           '<div class="help-list">' +
           '<div><span class="h-num">1</span><span><b>没想好去哪</b>点「按预算推荐」，填总预算、人数、候选城市，算法按人均上限挑出预算内最值得去的城市组合，可一键带入生成完整路线。</span></div>' +
           '<div><span class="h-num">2</span><span><b>两种路线</b>表单顶部可切「同城多点打卡」或「跨城旅行」。同城填具体起点、要玩的城市和一串想去的点，默认排成回到起点的环线；点太多会自动拆成几天。</span></div>' +
           '<div><span class="h-num">2</span><span><b>多人</b>点「和同伴一起」创建房间，把 6 位邀请码发给同伴。</span></div>' +
-          '<div><span class="h-num">3</span><span><b>一台电脑演示多人</b>在房间页点「新标签页以同伴身份加入」，每个标签页就是一位独立成员，数据实时同步。</span></div>' +
+          '<div><span class="h-num">3</span><span><b>' + (IS_WEB ? '同一浏览器演示多人' : '一台电脑演示多人') + '</b>在房间页点「新标签页以同伴身份加入」，每个标签页就是一位独立成员，数据实时同步。</span></div>' +
           '<div><span class="h-num">4</span><span><b>跨设备传递</b>导出「房间快照」文件，对方在首页导入，即可接着协作。</span></div>' +
           '<div><span class="h-num">5</span><span><b>方案迭代</b>后来者提交偏好后，房间顶部会提示可更新；点更新生成 V2、V3，历史版本与差异都能回看。</span></div>' +
           '<div><span class="h-num">6</span><span><b>AI 解读</b>生成路线后点「生成 AI 解读」，把已确定的路线讲成每天怎么玩、每站做什么、预算怎么取舍。先在顶部「AI 设置」填 OpenAI 兼容接口与密钥。</span></div>' +
           '<div><span class="h-num">7</span><span><b>站点附近</b>每个站点的「这站附近能吃什么、逛什么」按该站坐标找 1–2 公里的具体店，不同站点内容不同。不配 Key 也能用内置 110 个真实店铺；想要更实时可在「高德设置」填 Web 服务 Key。</span></div>' +
-          '<div><span class="h-num">8</span><span><b>数据说明</b>房间、成员、方案与 AI 调用记录保存在本机 SQLite 数据库；密钥由主进程加密保存，不会发给同伴。</span></div>' +
+          '<div><span class="h-num">8</span><span><b>数据说明</b>' + (IS_WEB ? '房间、成员、方案与 AI 调用记录保存在本机浏览器（localStorage），不上传服务器；换浏览器、清缓存或换设备都看不到原有数据，需要跨设备请用「导出房间快照」。' : '房间、成员、方案与 AI 调用记录保存在本机 SQLite 数据库；密钥由主进程加密保存，不会发给同伴。') + '</span></div>' +
           '</div><div class="m-actions"><button class="btn btn-primary" data-action="close-modal">知道了</button></div>');
         break;
       case 'add-wish': {
