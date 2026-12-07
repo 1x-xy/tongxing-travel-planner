@@ -1,0 +1,57 @@
+{
+  "name": "tongxing-travel-planner",
+  "version": "1.0.0",
+  "description": "同行 · 同城打卡与跨城旅行路线规划桌面应用",
+  "main": "main.js",
+  "author": "ZhuanZ",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/run-tests.js",
+    "dist": "electron-builder --win --x64"
+  },
+  "build": {
+    "appId": "com.tongxing.travelplanner",
+    "productName": "同行旅行路线规划",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "index.html",
+      "styles.css",
+      "data.js",
+      "core.js",
+      "app.js",
+      "main.js",
+      "preload.js",
+      "db.js",
+      "ai.js",
+      "assets/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "同行旅行路线规划-${version}-安装包.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "language": "2052"
+    }
+  },
+  "devDependencies": {
+    "electron": "^38.1.2",
+    "electron-builder": "^25.1.8"
+  },
+  "dependencies": {
+    "sql.js": "^1.13.0"
+  }
+}
