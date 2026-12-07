@@ -114,7 +114,7 @@
             (p.remaining ? '，还剩 ' + money(p.remaining) : '') + '。推荐按价值与预算匹配度排序。</div>',
           '  <div class="budget-result-grid">' + p.cities.map(function (c, i) {
             return '<div class="budget-city ' + (i === 0 ? 'primary' : '') + '">' +
-              '<div class="bc-rank">' + (i === 0 ? '首选' : '第 ' + (i + 1) + ' 站') + '</div>' +
+              '<div class="bc-rank">' + (i === 0 ? '首选' : '备选 ' + i) + '</div>' +
               '<h4>' + esc(c.city) + '</h4>' +
               '<div class="bc-tags"><span class="chip gray">' + c.spotCount + ' 个可玩</span>' +
               (c.interestHits ? '<span class="chip">' + c.interestHits + ' 处合口味</span>' : '') + '</div>' +

@@ -9,6 +9,10 @@ const outDir = path.resolve(process.env.SHOT_DIR || path.join(project, 'screensh
 fs.mkdirSync(outDir, { recursive: true });
 app.setPath('userData', path.join(outDir, '.electron-user-data'));
 app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('disable-gpu');
+app.commandLine.appendSwitch('disable-gpu-compositing');
+app.commandLine.appendSwitch('disable-software-rasterizer');
+app.commandLine.appendSwitch('no-sandbox');
 
 function wait(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
