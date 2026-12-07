@@ -1,6 +1,6 @@
 {
   "name": "tongxing-travel-planner",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "同行 · 同城打卡与跨城旅行路线规划桌面应用",
   "main": "main.js",
   "author": "ZhuanZ",
@@ -40,7 +40,7 @@
           "arch": ["x64"]
         }
       ],
-      "artifactName": "同行旅行路线规划-${version}-安装包.${ext}"
+      "artifactName": "Tongxing-Travel-Planner-${version}-Setup.${ext}"
     },
     "nsis": {
       "oneClick": false,

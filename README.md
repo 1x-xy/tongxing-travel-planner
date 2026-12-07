@@ -27,7 +27,7 @@
 
 ## 下载安装
 
-前往 [Releases](https://github.com/1x-xy/tongxing-travel-planner/releases/latest) 下载 `同行旅行路线规划-1.0.0-安装包.exe`，双击安装即可。目标平台为 Windows x64，安装包未做代码签名，首次运行如出现 SmartScreen 提示请选择「更多信息 → 仍要运行」。
+前往 [Releases](https://github.com/1x-xy/tongxing-travel-planner/releases/latest) 下载 `Tongxing-Travel-Planner-1.0.1-Setup.exe`（安装后在开始菜单与桌面显示为「同行旅行路线规划」），双击安装即可。目标平台为 Windows x64，安装包未做代码签名，首次运行如出现 SmartScreen 提示请选择「更多信息 → 仍要运行」。
 
 装完直接能用：应用内置了高德数据源与 269 个地点、110 家带坐标的店铺，**不需要任何配置**。AI 解读需要你自己填一个 OpenAI 兼容的密钥（见下方配置）。
 
@@ -106,11 +106,11 @@ screenshots/                界面截图
 
 ## 发布流程
 
-打一个 `v` 开头的 tag，GitHub Actions 会自动跑测试、打包安装程序并发布到 Release：
+打一个与 `package.json` 版本号一致的、`v` 开头的 tag，GitHub Actions 会自动跑测试、打包安装程序并发布到 Release：
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.0.2
+git push origin v1.0.2
 ```
 
 ## 数据与隐私
