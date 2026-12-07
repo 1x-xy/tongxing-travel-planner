@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>同行 · 一起把路线定下来</title>
+  <meta name="description" content="一个人或和同伴一起，填写目的地与预算，生成可迭代的旅行路线规划，还能发现顺路的好地方。">
+  <link rel="stylesheet" href="styles.css">
+  <script type="text/javascript">
+    /* 地图为增强能力，前端不保存任何地图密钥；不可用时自动降级为行程时间轴 */
+    window._TMapSecurityConfig = { serviceHost: '' };
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#" data-action="go-home" aria-label="返回首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" fill="none"><circle cx="20" cy="20" r="19" fill="#0F766E"/><path d="M9 26.5c4.2-1.1 6.6-4.1 9.1-8.6 2.3-4.2 4.7-5.9 8.2-6.2" stroke="#F7C873" stroke-width="2.6" stroke-linecap="round"/><circle cx="27" cy="11.5" r="2.6" fill="#F7C873"/><path d="M8 30.5h24" stroke="#fff" stroke-width="2.4" stroke-linecap="round" opacity=".85"/></svg>
+        </span>
+        <span class="brand-text"><strong>同行</strong><small>把路线定下来</small></span>
+      </a>
+      <nav class="topnav">
+        <button class="nav-link" data-action="go-home">首页</button>
+        <button class="nav-link" data-action="show-rooms">我的房间</button>
+        <button class="nav-link" data-action="show-help">使用说明</button>
+        <button class="nav-link" data-action="ai-settings">AI 设置</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="app" class="container"></main>
+
+  <footer class="footer">
+    <span>同行 · 旅行路线规划</span>
+    <span class="dot">·</span>
+    <span>路线与费用为规则估算，仅供参考</span>
+    <span class="dot">·</span>
+    <span>数据保存在本机 SQLite 数据库</span>
+  </footer>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="modal-root"></div>
+  <input type="file" id="import-file" accept="application/json,.json" hidden>
+
+  <script src="data.js"></script>
+  <script src="core.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

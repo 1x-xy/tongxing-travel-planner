@@ -1,0 +1,1270 @@
+/* 同行 · 界面与交互 */
+(function () {
+  'use strict';
+  var D = window.TX_DATA, TX = window.TX;
+  var app = document.getElementById('app');
+  var toastEl = document.getElementById('toast');
+  var modalRoot = document.getElementById('modal-root');
+  var fileInput = document.getElementById('import-file');
+
+  var state = {
+    view: 'home', roomCode: null, drafts: {}, selected: {},
+    activeTab: 'timeline', viewingVersion: null, recFilter: 'all', bulkWish: null,
+    aiLoading: false, aiError: '', aiNotice: '',
+    map: null, mapLoading: false, mapFailed: false, mapDone: false
+  };
+
+  /* ---------- 工具 ---------- */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function money(n) { return '¥' + Math.round(n || 0).toLocaleString('zh-CN'); }
+  function fmtDur(m) {
+    m = Math.max(1, Math.round(m || 0));
+    return m < 60 ? m + ' 分钟' : Math.floor(m / 60) + ' 小时' + (m % 60 ? ' ' + (m % 60) + ' 分' : '');
+  }
+  function ts(t) {
+    var d = new Date(t);
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' +
+      String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+  function toast(msg, err) {
+    toastEl.textContent = msg;
+    toastEl.className = 'toast show' + (err ? ' err' : '');
+    clearTimeout(toastEl._t);
+    toastEl._t = setTimeout(function () { toastEl.className = 'toast'; }, 2600);
+  }
+  function showModal(html) {
+    modalRoot.innerHTML = '<div class="modal-mask" data-action="modal-mask"><div class="modal">' + html + '</div></div>';
+  }
+  function closeModal() { modalRoot.innerHTML = ''; }
+  function copyText(text, msg) {
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); toast(msg || '已复制'); }
+      catch (e) { toast('复制失败，请手动复制', true); }
+      document.body.removeChild(ta);
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast(msg || '已复制'); }).catch(fallback);
+    } else fallback();
+  }
+  function download(name, text, type) {
+    var blob = new Blob([text], { type: type || 'application/json;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
+  }
+
+  /* ---------- 草稿 ---------- */
+  function seedForm(f, name) {
+    f = TX.clone(f || TX.emptyForm());
+    f.name = f.name || name || '我';
+    if (!Array.isArray(f.wishes) || !f.wishes.length) f.wishes = [''];
+    if (!Array.isArray(f.interests)) f.interests = [];
+    if (!f.tripType) f.tripType = '同城打卡';
+    if (f.returnToStart === undefined) f.returnToStart = true;
+    return f;
+  }
+  function soloDraft() {
+    var k = 'solo';
+    if (!state.drafts[k]) state.drafts[k] = seedForm(TX.store().solo.form, '我');
+    return { key: k, form: state.drafts[k] };
+  }
+  function roomDraft(room) {
+    var m = TX.memberByMe(room);
+    var k = 'room:' + room.code + ':' + (m ? m.id : TX.myId(room.code));
+    if (!state.drafts[k]) state.drafts[k] = seedForm(m && m.form, m && m.name);
+    return { key: k, form: state.drafts[k], me: m };
+  }
+  function selKey(target, plan) { return target + ':' + plan.version; }
+  function getSel(k) { return state.selected[k] || (state.selected[k] = {}); }
+
+  /* ---------- 首页 ---------- */
+  function renderHome() {
+    var rooms = TX.allRooms();
+    app.innerHTML = [
+      '<section class="hero">',
+      '  <div>',
+      '    <span class="eyebrow">Tongxing · Trip Planner</span>',
+      '    <h1>一个人说走就走，<br><em>一群人也能定下来</em></h1>',
+      '    <p class="lead">同城就把想去的景点、打卡点、好吃的店串成一条少走回头路的环线，跨城就把几座城市连起来。填好起点和清单，先后顺序、每段怎么走、花多少钱都给你排好，最后还能回到出发地。</p>',
+      '    <div class="hero-actions">',
+      '      <button class="btn btn-primary btn-lg" data-action="mode-solo">自己出发 <span class="ic">→</span></button>',
+      '      <button class="btn btn-sun btn-lg" data-action="mode-multi">建个房间，约上同伴 <span class="ic">→</span></button>',
+      '    </div>',
+      '    <div class="hero-stats">',
+      '      <div><strong>单人 / 多人</strong><span>两种模式都完整</span></div>',
+      '      <div><strong>V1 → Vn</strong><span>方案跟着人一起迭代</span></div>',
+      '      <div><strong>顺路推荐</strong><span>加不加，自己决定</span></div>',
+      '    </div>',
+      '  </div>',
+      '  <div class="hero-art">',
+      '    <svg viewBox="0 0 480 350" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">',
+      '      <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e8f5f1"/><stop offset="1" stop-color="#fdf3de"/></linearGradient>',
+      '      <linearGradient id="hill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#9fd0c2"/><stop offset="1" stop-color="#6fb3a3"/></linearGradient></defs>',
+      '      <rect width="480" height="350" fill="url(#sky)"/>',
+      '      <circle cx="392" cy="72" r="30" fill="#f7c873" opacity=".9"/>',
+      '      <path d="M0 250 Q90 190 170 240 T340 215 T480 240 L480 350 L0 350Z" fill="#cfe7de"/>',
+      '      <path d="M0 292 Q120 230 230 280 T480 262 L480 350 L0 350Z" fill="url(#hill)" opacity=".55"/>',
+      '      <path d="M42 292 C110 262 132 276 186 226 S276 172 330 190 S414 128 452 118" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" opacity=".8"/>',
+      '      <path d="M42 292 C110 262 132 276 186 226 S276 172 330 190 S414 128 452 118" fill="none" stroke="#0f766e" stroke-width="3" stroke-dasharray="9 9" stroke-linecap="round"/>',
+      '      <g fill="#fff" stroke="#0f766e" stroke-width="3"><circle cx="42" cy="292" r="9"/><circle cx="186" cy="226" r="9"/><circle cx="330" cy="190" r="9"/><circle cx="452" cy="118" r="9"/></g>',
+      '      <circle cx="258" cy="204" r="8" fill="#f0a500" stroke="#fff" stroke-width="3"/>',
+      '      <g fill="#0f766e" opacity=".55"><path d="M96 268l7-18 7 18z"/><path d="M112 268l6-15 6 15z"/><path d="M392 232l7-18 7 18z"/></g>',
+      '      <g fill="#fff" opacity=".85"><ellipse cx="82" cy="72" rx="28" ry="9"/><ellipse cx="102" cy="66" rx="18" ry="8"/><ellipse cx="270" cy="52" rx="22" ry="7"/></g>',
+      '    </svg>',
+      '    <div class="art-tag t1">📍 <b>起点</b> → … → 回到起点</div>',
+      '    <div class="art-tag t2">✨ 顺路 <b>+1 个好地方</b></div>',
+      '    <div class="art-tag t3">👥 房间 <b>V2 已更新</b></div>',
+      '  </div>',
+      '</section>',
+      '<section class="mode-grid">',
+      '  <button class="mode-card" data-action="mode-solo">',
+      '    <div class="mode-icon">🎒</div><h3>自己出发</h3>',
+      '    <p>同城打卡、跨城旅行都能排。填好起点和想去的地方，系统排出游玩顺序与每段走法，还会推荐没写进清单的好地方。</p>',
+      '    <span class="mode-go">开始规划 →</span>',
+      '  </button>',
+      '  <button class="mode-card sun" data-action="mode-multi">',
+      '    <div class="mode-icon">🧭</div><h3>和同伴一起</h3>',
+      '    <p>建房间、发邀请码，每人填自己想去的点和预算，合并成一条共同路线。谁都能生成方案，后来的人还能让方案继续迭代。</p>',
+      '    <span class="mode-go">创建房间 →</span>',
+      '  </button>',
+      '</section>',
+      '<section class="home-lower">',
+      '  <div class="card">',
+      '    <div class="section-title"><h3>已有邀请码？直接进房间</h3><span class="sub">6 位字符</span></div>',
+      '    <div class="join-box">',
+      '      <input id="join-code" class="input" placeholder="如 A7K2M9" maxlength="6" autocomplete="off">',
+      '      <input id="join-name" class="input" placeholder="你的昵称" maxlength="12" style="max-width:130px">',
+      '      <button class="btn btn-primary" data-action="join-room">加入</button>',
+      '    </div>',
+      '    <div class="hint">同一台电脑想演示多人协作，可以在房间页点「新标签页以同伴身份加入」。</div>',
+      '    <div class="divider"></div>',
+      '    <button class="btn btn-ghost btn-sm" data-action="import-room">导入房间快照 (.json)</button>',
+      '  </div>',
+      '  <div class="card">',
+      '    <div class="section-title"><h3>我的房间</h3><span class="sub">' + rooms.length + ' 个</span></div>',
+      rooms.length ? rooms.slice(0, 4).map(function (r) {
+        var submitted = r.members.filter(function (m) { return m.submittedAt; }).length;
+        return '<div class="room-item"><div><span class="r-code">' + esc(r.code) + '</span>' +
+          '<div class="tiny muted">' + r.members.length + ' 位成员 · 已提交 ' + submitted + ' · ' +
+          (r.plans.length ? 'V' + r.plans.length + ' 方案' : '尚未生成') + '</div></div>' +
+          '<button class="btn btn-soft btn-sm" data-action="open-room" data-code="' + esc(r.code) + '">进入 →</button></div>';
+      }).join('') : '<div class="tiny muted" style="padding:8px 0 14px">还没有房间。点上面的「和同伴一起」创建一个。</div>',
+      '    <ul class="feature-list" style="margin-top:16px">',
+      '      <li><span><b>先到先生成</b>，不用等所有人填完</span></li>',
+      '      <li><span><b>版本不覆盖</b>，V1 / V2 / V3 都能回看</span></li>',
+      '      <li><span><b>差异一眼可见</b>：谁来了、多了哪几站、预算变了多少</span></li>',
+      '    </ul>',
+      '  </div>',
+      '</section>'
+    ].join('');
+  }
+
+  /* ---------- 表单 ---------- */
+  function formHTML(f, key, opts) {
+    opts = opts || {};
+    var local = (f.tripType || '同城打卡') === '同城打卡';
+    var cityObj = D.findCity(f.destination) || D.isCityName(f.destination);
+    var poiNames = local && cityObj
+      ? D.spotsForCity(cityObj.name).filter(function (s) { return s.real; })
+        .map(function (s) { return s.name; }).slice(0, 80)
+      : [];
+    var listId = local ? 'poi-list' : 'city-list';
+    var wishPlaceholder = local ? '景点 / 打卡点 / 想吃的店，如 宽窄巷子' : '例如：西湖、灵隐寺';
+    var wishes = (f.wishes && f.wishes.length ? f.wishes : ['']).map(function (w, i) {
+      return '<div class="wish-row"><input class="input" data-field="wish" data-index="' + i + '" data-form-key="' + esc(key) +
+        '" value="' + esc(w) + '" placeholder="' + esc(wishPlaceholder) + '" list="' + listId + '">' +
+        '<button class="icon-btn" data-action="remove-wish" data-form-key="' + esc(key) + '" data-index="' + i + '" title="删除">×</button></div>';
+    }).join('');
+    var interests = D.INTERESTS.map(function (it) {
+      return '<button type="button" class="interest-pill ' + ((f.interests || []).indexOf(it) >= 0 ? 'on' : '') +
+        '" data-action="toggle-interest" data-form-key="' + esc(key) + '" data-value="' + esc(it) + '">' + esc(it) + '</button>';
+    }).join('');
+    var seg = function (name, pairs, cur) {
+      return '<div class="mini-seg">' + pairs.map(function (pr) {
+        return '<button type="button" class="' + (String(cur) === String(pr[0]) ? 'on' : '') +
+          '" data-action="set-seg" data-form-key="' + esc(key) +
+          '" data-seg="' + name + '" data-value="' + esc(pr[0]) + '">' + esc(pr[1]) + '</button>';
+      }).join('') + '</div>';
+    };
+    return [
+      '<div class="mode-switch"><label class="field-label">这次怎么玩</label>',
+      seg('tripType', [['同城打卡', '🏙 同城多点打卡'], ['跨城旅行', '🚄 跨城旅行']], f.tripType || '同城打卡'),
+      '<div class="mode-note ' + (local ? 'local' : '') + '">' +
+      (local ? '<b>同城打卡</b>：就在一座城市里，把想去的景点、著名打卡点、好吃的店串成一条少走回头路的路线，默认最后回到起点。'
+        : '<b>跨城旅行</b>：把多个城市的目的地与愿望地点，按地理顺序串成一条单向行程。') +
+      '</div></div>',
+      '<div class="form-row"><label class="field-label">' + (opts.roomMode ? '你在房间里的昵称' : '怎么称呼你') + '</label>',
+      '  <input class="input" data-field="name" data-form-key="' + esc(key) + '" value="' + esc(f.name) + '" maxlength="12" placeholder="例如：小林"></div>',
+      '<div class="form-grid">',
+      '  <div class="form-row"><label class="field-label">' + (local ? '这次从哪出发' : '出发地') + '<span class="req">*</span></label>',
+      '    <input class="input" data-field="origin" data-form-key="' + esc(key) + '" value="' + esc(f.origin) +
+      '" placeholder="' + (local ? '如 春熙路 / 成都东站 / 酒店名' : '城市名，如 上海') + '" list="' + listId + '"></div>',
+      '  <div class="form-row"><label class="field-label">' + (local ? '在哪个城市玩' : '目的地') + '<span class="req">*</span></label>',
+      '    <input class="input" data-field="destination" data-form-key="' + esc(key) + '" value="' + esc(f.destination) +
+      '" placeholder="' + (local ? '城市名，如 成都' : '城市或景点，如 成都') + '" list="city-list"></div>',
+      '</div>',
+      '<div class="form-row"><label class="field-label">最后要不要回到起点</label>',
+      seg('returnToStart', [['true', '↩ 回到出发地'], ['false', '→ 最后一站结束']], f.returnToStart !== false) + '</div>',
+      '<div class="form-row"><label class="field-label">想去的地方 <span class="tiny muted" style="font-weight:400">（可添加多个）</span></label>',
+      wishes,
+      '  <div class="wish-tools"><button class="btn btn-ghost btn-sm" data-action="add-wish" data-form-key="' + esc(key) + '">+ 再加一个</button>' +
+      '    <button class="btn btn-ghost btn-sm" data-action="bulk-wish" data-form-key="' + esc(key) + '">批量粘贴</button></div>',
+      state.bulkWish === key
+        ? '<textarea class="input bulk-ta" data-field="bulk" data-form-key="' + esc(key) +
+          '" placeholder="一行一个地点，也可以用逗号或顿号分隔&#10;例如：&#10;宽窄巷子&#10;人民公园&#10;陈麻婆豆腐"></textarea>' +
+          '<button class="btn btn-sun btn-sm" data-action="apply-bulk" data-form-key="' + esc(key) + '">加入清单</button>'
+        : '',
+      '  <div class="hint">' + (local
+        ? '景点、打卡点、想吃的店都能填；系统会自动排出先后顺序和每段的走法。'
+        : '没想好也没关系，生成后会给你几个顺路的建议。') + '</div>',
+      '</div>',
+      '<div class="form-grid">',
+      '  <div class="form-row"><label class="field-label">人均预算（元）<span class="req">*</span></label>',
+      '    <input class="input" type="number" min="100" step="100" data-field="budget" data-form-key="' + esc(key) + '" value="' + esc(f.budget) + '"></div>',
+      '  <div class="form-row"><label class="field-label">计划天数</label>',
+      '    <input class="input" type="number" min="1" max="14" data-field="days" data-form-key="' + esc(key) + '" value="' + esc(f.days) + '"></div>',
+      '</div>',
+      local ? '<div class="hint">点太多一天走不完时，会按停留时长自动拆成几天，每天各自从起点出发并回到起点。</div>' : '',
+      '<div class="form-row"><label class="field-label">感兴趣的类型 <span class="tiny muted" style="font-weight:400">（用于顺路推荐）</span></label>',
+      '  <div class="interest-grid">' + interests + '</div></div>',
+      '<div class="form-grid">',
+      '  <div class="form-row"><label class="field-label">交通方式</label>' +
+      seg('transport', [['公共交通', '公共交通'], ['自驾', '自驾']], f.transport) + '</div>',
+      '  <div class="form-row"><label class="field-label">行程节奏</label>' +
+      seg('pace', [['宽松', '宽松'], ['紧凑', '紧凑']], f.pace) + '</div>',
+      '</div>',
+      '<div class="form-row"><label class="field-label">出发日期 <span class="tiny muted" style="font-weight:400">（选填）</span></label>',
+      '  <input class="input" type="date" data-field="date" data-form-key="' + esc(key) + '" value="' + esc(f.date) + '"></div>',
+      '<datalist id="city-list">' + D.CITY_NAMES.map(function (c) { return '<option value="' + esc(c) + '"></option>'; }).join('') + '</datalist>',
+      '<datalist id="poi-list">' + poiNames.map(function (n) { return '<option value="' + esc(n) + '"></option>'; }).join('') + '</datalist>'
+    ].join('');
+  }
+
+  /* ---------- 单人页 ---------- */
+  function renderSolo() {
+    var d = soloDraft(), plans = TX.store().solo.plans;
+    var current = pickVersion(plans, 'solo');
+    app.innerHTML = [
+      '<div class="page-head">',
+      '  <button class="back-link" data-action="go-home">← 返回首页</button>',
+      '  <h1>自己出发 🎒</h1>',
+      '  <p>填好偏好生成路线，再看要不要把顺路的好地方加进来。修改后可以重新生成，历史方案都会留着。</p>',
+      '</div>',
+      '<div class="work-grid">',
+      '  <div class="left-col">',
+      '    <div class="card">',
+      '      <div class="section-title"><h3>我的出行偏好</h3><span class="sub">单人</span></div>',
+      formHTML(d.form, d.key, { roomMode: false }),
+      '      <div class="divider"></div>',
+      '      <button class="btn btn-primary btn-block btn-lg" data-action="generate" data-target="solo">' +
+      (plans.length ? '重新生成路线' : '生成旅行路线') + ' <span class="ic">→</span></button>',
+      plans.length ? '<button class="btn btn-ghost btn-sm btn-block" style="margin-top:9px" data-action="reset-solo">清空并重来</button>' : '',
+      '    </div>',
+      '  </div>',
+      '  <div class="right-col">',
+      current ? renderPlanArea(current, plans, 'solo', [{ id: 'solo', name: d.form.name || '我' }]) : renderEmpty(false),
+      '  </div>',
+      '</div>'
+    ].join('');
+    afterRender(current);
+  }
+
+  /* ---------- 房间页 ---------- */
+  function renderRoom() {
+    var room = TX.getRoom(state.roomCode);
+    if (!room) { state.view = 'home'; renderHome(); toast('房间不存在', true); return; }
+    var d = roomDraft(room);
+    var me = d.me;
+    var submitted = room.members.filter(function (m) { return m.submittedAt; }).length;
+    var pct = room.members.length ? Math.round(submitted / room.members.length * 100) : 0;
+    var plans = room.plans;
+    var current = pickVersion(plans, room.code);
+    var need = TX.needsUpdate(room);
+    var members = room.members.map(function (m) {
+      var isMe = me && m.id === me.id;
+      var sub = m.submittedAt && m.form
+        ? (m.form.destination || '未填目的地') + ' · ' + money(m.form.budget) + ' · ' + m.form.days + '天'
+        : '还没提交偏好';
+      return '<div class="member-item ' + (isMe ? 'me' : '') + '">' +
+        '<span class="avatar">' + esc((m.name || '伴').slice(0, 1)) + '</span>' +
+        '<div style="min-width:0"><div class="m-name">' + esc(m.name) + (isMe ? ' <span class="tiny muted">（我）</span>' : '') +
+        (room.ownerId === m.id ? ' <span class="chip gray" style="padding:1px 7px">房主</span>' : '') + '</div>' +
+        '<div class="m-sub">' + esc(sub) + '</div></div>' +
+        '<div class="m-state">' + (m.submittedAt ? '<span class="chip">已提交</span>' : '<span class="chip gray">待填写</span>') + '</div></div>';
+    }).join('');
+    var btnLabel = !plans.length ? '生成路线方案' : (need ? '更新方案（含新成员）' : '重新生成方案');
+
+    app.innerHTML = [
+      '<div class="page-head">',
+      '  <button class="back-link" data-action="go-home">← 返回首页</button>',
+      '  <h1>和同伴一起 🧭</h1>',
+      '  <p>每人填自己的目的地与预算；谁都能生成方案，后加入的人会让方案继续迭代。</p>',
+      '</div>',
+      '<div class="room-bar">',
+      '  <div><div class="rb-label">房间邀请码</div><div class="rb-code">' + esc(room.code) + '</div>',
+      '    <div class="rb-meta">' + room.members.length + ' 位成员 · 已提交 ' + submitted + ' 份 · ' +
+      (plans.length ? '当前 V' + plans.length : '尚未生成方案') +
+      (room.status === 'locked' ? ' · 已锁定' : '') + '</div></div>',
+      '  <div class="rb-actions">',
+      '    <button class="btn btn-sm" data-action="copy-code">复制邀请码</button>',
+      '    <button class="btn btn-sm btn-sun" data-action="new-tab-join">新标签页以同伴身份加入</button>',
+      '    <button class="btn btn-sm" data-action="export-room">导出房间快照</button>',
+      '    <button class="btn btn-sm" data-action="toggle-lock">' + (room.status === 'locked' ? '解锁房间' : '锁定房间') + '</button>',
+      '  </div>',
+      '</div>',
+      need && plans.length ? '<div class="update-banner" style="margin-top:18px">🔔 有新成员提交或更新了偏好，方案可以迭代了。' +
+        '<button class="btn btn-sun btn-sm" data-action="generate" data-target="room">立即更新方案 →</button></div>' : '',
+      '<div class="work-grid" style="margin-top:18px">',
+      '  <div class="left-col">',
+      '    <div class="card">',
+      '      <div class="section-title"><h3>房间成员</h3><span class="sub">' + submitted + '/' + room.members.length + ' 已提交</span></div>',
+      '      <div class="progress-track"><i style="width:' + pct + '%"></i></div>',
+      '      <div class="hint" style="margin-bottom:14px">不用等齐人，只要有 1 位成员提交就能先出 V1。</div>',
+      '      <div class="member-list">' + members + '</div>',
+      '      <div class="divider"></div>',
+      '      <div class="row wrap"><button class="btn btn-ghost btn-sm" data-action="copy-link">复制邀请链接</button>' +
+      '        <button class="btn btn-ghost btn-sm" data-action="import-room">导入快照</button>' +
+      '        <button class="btn btn-danger btn-sm" data-action="delete-room">删除房间</button></div>',
+      '    </div>',
+      '    <div class="card">',
+      '      <div class="section-title"><h3>我的偏好</h3><span class="sub">' + esc(me ? me.name : '成员') + '</span></div>',
+      formHTML(d.form, d.key, { roomMode: true }),
+      '      <div class="divider"></div>',
+      '      <button class="btn btn-soft btn-block" data-action="save-form">保存我的偏好</button>',
+      '      <button class="btn btn-primary btn-block btn-lg" style="margin-top:9px" data-action="generate" data-target="room">' +
+      btnLabel + ' <span class="ic">→</span></button>',
+      '      <div class="hint">生成时会自动保存你当前填写的内容，方案会合并房间里所有已提交成员的目的地。</div>',
+      '    </div>',
+      '  </div>',
+      '  <div class="right-col">',
+      current ? renderPlanArea(current, plans, room.code, room.members) : renderEmpty(true),
+      '  </div>',
+      '</div>'
+    ].join('');
+    afterRender(current);
+  }
+
+  function pickVersion(plans, target) {
+    if (!plans || !plans.length) return null;
+    if (state.viewingVersion == null) return plans[plans.length - 1];
+    return plans.filter(function (p) { return p.version === state.viewingVersion; })[0] || plans[plans.length - 1];
+  }
+  function renderEmpty(isRoom) {
+    return '<div class="card"><div class="empty-state">' +
+      '<div class="es-icon">🗺️</div><h3>还没有路线方案</h3>' +
+      '<p>' + (isRoom ? '房间里只要有人提交了偏好，就可以先生成 V1。后面进来的同伴会让方案继续迭代。' :
+        '把左边的表填好，点「生成旅行路线」，就能看到按天排好的行程和顺路推荐。') + '</p>' +
+      '<button class="btn btn-primary" data-action="generate" data-target="' + (isRoom ? 'room' : 'solo') + '">现在生成 →</button>' +
+      '</div></div>';
+  }
+
+  /* ---------- 方案区 ---------- */
+  function renderPlanArea(plan, plans, target, members) {
+    return renderPlanCard(plan, target, members) +
+      renderAICard(plan) +
+      renderTransportCard(plan) +
+      renderRecCard(plan, target) +
+      renderCityGuideCard(plan) +
+      renderVersionCard(plans, target) +
+      renderDiffCard(plan);
+  }
+  /* ---------- AI 行程解读 ---------- */
+  function renderAICard(plan) {
+    var ai = plan.aiInsight;
+    var title = '<div class="section-title"><h3>🤖 AI 行程解读</h3>' +
+      '<span class="sub">' + (ai ? esc(ai.model || 'AI') + ' · ' + ts(ai.generatedAt) : '核心能力') + '</span></div>';
+    if (ai) {
+      var rhythm = (ai.dayRhythm || []).map(function (d) {
+        return '<div class="ai-day"><b>' + esc(d.day || '') + '</b><span>' + esc(d.text || '') + '</span></div>';
+      }).join('');
+      var tips = (ai.stopTips || []).map(function (t) {
+        return '<div class="ai-tip"><div class="at-name">' + esc(t.name || '') +
+          (t.time ? '<span class="chip gray">' + esc(t.time) + '</span>' : '') + '</div>' +
+          '<div class="at-text">' + esc(t.tip || '') + '</div></div>';
+      }).join('');
+      var advice = [
+        ai.recommendationAdvice ? ['推荐怎么选', ai.recommendationAdvice] : null,
+        ai.budgetAdvice ? ['预算建议', ai.budgetAdvice] : null,
+        ai.groupAdvice ? ['同行协调', ai.groupAdvice] : null
+      ].filter(Boolean).map(function (a) {
+        return '<div class="ai-advice"><b>' + esc(a[0]) + '</b><span>' + esc(a[1]) + '</span></div>';
+      }).join('');
+      return '<div class="card ai-card">' + title +
+        '<div class="ai-overview">' + esc(ai.overview || '') + '</div>' +
+        (rhythm ? '<div class="ai-block"><h4>每天怎么玩</h4>' + rhythm + '</div>' : '') +
+        (tips ? '<div class="ai-block"><h4>站点玩法与衔接</h4><div class="ai-tips">' + tips + '</div></div>' : '') +
+        (advice ? '<div class="ai-block"><h4>可执行建议</h4>' + advice + '</div>' : '') +
+        '<div class="ai-foot"><span>内容由 AI 基于本方案生成，地点与数值均取自已确定路线。</span>' +
+        '<button class="btn btn-ghost btn-sm" data-action="ai-generate">重新解读</button></div></div>';
+    }
+    var inner;
+    if (state.aiLoading) {
+      inner = '<div class="ai-empty loading"><div class="ai-spin"></div><div><b>AI 正在解读这条路线…</b>' +
+        '<p>正在判断每天的节奏、站点衔接和预算取舍，不会改动已生成的路线顺序。</p></div></div>';
+    } else if (state.aiError) {
+      inner = '<div class="ai-empty error"><div class="es-icon">⚠️</div><div><b>AI 解读失败</b>' +
+        '<p>' + esc(state.aiError) + '</p><p class="tiny">已生成的路线未受影响，输入内容也已保留。</p></div>' +
+        '<div class="ai-actions"><button class="btn btn-primary btn-sm" data-action="ai-generate">重试</button>' +
+        '<button class="btn btn-ghost btn-sm" data-action="ai-settings">检查 AI 设置</button></div></div>';
+    } else {
+      inner = '<div class="ai-empty"><div class="es-icon">✨</div><div><b>让 AI 把这条路线讲明白</b>' +
+        '<p>生成每天的游玩节奏、每站建议做什么、推荐怎么取舍和同行协调建议。地点与费用仍以已生成的路线为准。</p></div>' +
+        '<button class="btn btn-primary btn-sm" data-action="ai-generate">生成 AI 解读</button></div>';
+    }
+    return '<div class="card ai-card">' + title +
+      (state.aiNotice ? '<div class="ai-notice">' + esc(state.aiNotice) + '</div>' : '') + inner + '</div>';
+  }
+
+  function sourceLabel(s) {
+    return { origin: '出发', destination: '目的地', wish: '想去的地方', recommend: '顺路推荐' }[s.source] || '站点';
+  }
+  function ownerNames(s, members) {
+    if (!s.ownerIds || !s.ownerIds.length) return '';
+    var names = s.ownerIds.map(function (id) {
+      var m = (members || []).filter(function (x) { return x.id === id; })[0];
+      return m ? m.name : null;
+    }).filter(Boolean);
+    return names.length ? '<span class="chip gray">' + esc(names.join('、')) + ' 想去</span>' : '';
+  }
+  /* ---------- 路线顺序链 ---------- */
+  function routeChainHTML(plan) {
+    var pts = [plan.origin].concat(plan.stops);
+    var track = '<div class="chain-scroll"><div class="chain-track">';
+    pts.forEach(function (p, i) {
+      if (i > 0) {
+        var leg = (plan.legs || [])[i - 1] || {};
+        var rec = leg.recommended || {};
+        track += '<div class="chain-link" title="第 ' + (leg.index || i) + ' 段">' +
+          '<div class="cl-mode">' + esc(rec.icon || '→') + ' ' + esc(rec.name || '前往') + '</div>' +
+          '<div class="cl-time">' + esc(rec.time || '') + ' · ' + esc(leg.kmText || ((leg.km || 0) + ' km')) + '</div>' +
+          '<div class="cl-arrow">→</div></div>';
+      }
+      var day = (plan.days || []).filter(function (d) {
+        return d.stops.some(function (s) { return s.name === p.name; });
+      })[0];
+      track += '<div class="chain-node ' + (i === 0 ? 'start' : '') + '">' +
+        '<div class="cn-num">' + (i === 0 ? '起' : i) + '</div>' +
+        '<div class="cn-name">' + esc(p.name) + '</div>' +
+        '<div class="cn-sub">' + esc(p.city || '') + (day ? ' · Day ' + day.day : '') + '</div></div>';
+    });
+    var retLeg = (plan.legs || []).filter(function (l) { return l.isReturn; })[0];
+    if (plan.returnToStart && retLeg) {
+      var rrec = retLeg.recommended || {};
+      track += '<div class="chain-link return" title="回程段">' +
+        '<div class="cl-mode">↩ ' + esc(rrec.name || '返回起点') + '</div>' +
+        '<div class="cl-time">' + esc(rrec.time || '') + ' · ' + esc(retLeg.kmText || (retLeg.km + ' km')) + '</div>' +
+        '<div class="cl-arrow">→</div></div>' +
+        '<div class="chain-node start return"><div class="cn-num">终</div>' +
+        '<div class="cn-name">' + esc(plan.origin.name) + '</div>' +
+        '<div class="cn-sub">回到出发地</div></div>';
+    }
+    track += '</div></div>';
+    return '<div class="chain-box"><div class="chain-caption"><b>路线顺序</b><span>' +
+      esc([plan.origin.name].concat(plan.stops.map(function (s) { return s.name; }))
+        .concat(plan.returnToStart ? [plan.origin.name] : []).join(' → ')) +
+      '</span></div>' + track + '</div>';
+  }
+
+  /* ---------- 分段交通 ---------- */
+  function renderTransportCard(plan) {
+    var legs = plan.legs || [];
+    if (!legs.length) return '';
+    return [
+      '<div class="card">',
+      '  <div class="section-title"><h3>每一段怎么走</h3><span class="sub">' + legs.length +
+      ' 段 · 按推荐方式全程约 ' + fmtDur(plan.travelMinutes) + '</span></div>',
+      '  <div class="hint" style="margin-bottom:14px">' + (plan.localMode
+        ? '同城逐段给出步行、骑行、地铁几号线 / 几路公交、打车的时长与费用；' +
+          (plan.returnToStart ? '最后一段是返回出发地。' : '最后一站结束，不返回起点。') +
+          ' 线路号与时长为估算参考，出发前请以当地地图 App 实时信息为准。'
+        : '每段都列出打车 / 自驾、公共交通（具体地铁线路与公交路数）、骑行或步行的时长与费用。线路、班次与时长为估算参考，出发前请以当地地图 App 实时信息为准。') + '</div>',
+      '  <div class="leg-list">' + legs.map(legHTML).join('') + '</div>',
+      '</div>'
+    ].join('');
+  }
+  function legHTML(leg) {
+    return '<div class="leg" id="leg-' + leg.index + '">' +
+      '<div class="leg-head"><span class="leg-no">第 ' + leg.index + ' 段</span>' +
+      '<b>' + esc(leg.from) + ' → ' + esc(leg.to) + '</b>' +
+      '<span class="chip gray">' + esc(leg.kmText || (leg.km + ' km')) + '</span>' +
+      (leg.isReturn ? '<span class="chip sun">↩ 回到起点</span>'
+        : (leg.sameCity ? '<span class="chip">同城</span>' : '<span class="chip sun">跨城</span>')) + '</div>' +
+      '<div class="leg-options">' + leg.options.map(function (o) {
+        return '<div class="leg-opt ' + (o.recommended ? 'on' : '') + '">' +
+          '<div class="lo-top"><span class="lo-icon">' + o.icon + '</span><b>' + esc(o.name) + '</b>' +
+          (o.recommended ? '<span class="chip sun">推荐</span>' : '') + '</div>' +
+          '<div class="lo-time">' + esc(o.time) + '</div>' +
+          '<div class="lo-cost">' + esc(o.cost) + '</div>' +
+          '<div class="lo-detail">' + esc(o.detail) + '</div></div>';
+      }).join('') + '</div></div>';
+  }
+
+  /* ---------- 城市玩法速览 ---------- */
+  function renderCityGuideCard(plan) {
+    var guides = (plan.cityGuides || []).filter(function (g) { return plan.localMode || !g.isOrigin; });
+    if (!guides.length) return '';
+    return [
+      '<div class="card">',
+      '  <div class="section-title"><h3>' + (plan.localMode
+        ? '第一次来' + esc(plan.city) + '？先看看有什么'
+        : '第一次来这些城市？先看看有什么') + '</h3><span class="sub">' +
+      guides.length + (plan.localMode ? ' 个城区板块' : ' 座途经城市') + '</span></div>',
+      '  <div class="rec-intro">按城市整理的可玩地点、本地馆子与体验，纯参考，不加入行程也不计入预算。想排进行程，在上面的推荐里勾选即可。</div>',
+      guides.map(function (g, gi) {
+        return '<details class="city-guide" ' + (gi === 0 ? 'open' : '') + '>' +
+          '<summary><span class="cg-city">' + esc(g.city) + '</span>' +
+          '<span class="cg-meta">' + g.spots.length + ' 个可玩地点 · ' + g.activities.length + ' 个吃逛建议</span></summary>' +
+          '<div class="cg-body">' +
+          (g.spots.length ? '<div class="cg-label">还能去哪</div><div class="cg-spots">' + g.spots.map(function (sp) {
+            return '<span class="cg-pill">' + esc(sp.name) + '<small>' + esc(sp.type) + ' · ' + sp.rating + '分</small></span>';
+          }).join('') + '</div>' : '') +
+          (g.activities.length ? '<div class="cg-label">能吃什么 / 能玩什么</div><div class="cg-acts">' +
+            g.activities.map(function (a) {
+              return '<div class="cg-act"><span class="cg-kind">' + esc(a.kind) + '</span>' +
+                '<div style="flex:1;min-width:0"><b>' + esc(a.title) + '</b>' +
+                '<div class="tiny muted">' + esc(a.note) + '</div></div>' +
+                '<span class="cg-meta">' + esc(a.time) + ' · ' + (a.cost ? money(a.cost) + '/人' : '免费') + '</span></div>';
+            }).join('') + '</div>' : '') +
+          '</div></details>';
+      }).join(''),
+      '</div>'
+    ].join('');
+  }
+
+  function recCardHTML(r, sel) {
+    return '<div class="rec-card ' + (sel[r.id] ? 'on' : '') + '" data-action="toggle-rec" data-rec-id="' + esc(r.id) + '">' +
+      '<div class="rc-top"><span class="rc-check">✓</span><div style="flex:1;min-width:0">' +
+      '<h4>' + esc(r.name) + ' <span class="chip ' + (r.firstTimer ? 'sun' : 'gray') +
+      '" style="font-size:10px;padding:1px 7px">' + esc(r.tag || '顺路') + '</span></h4>' +
+      '<div class="rc-city">' + esc(r.city) + ' · ' + esc(r.type) + ' · 评分 ' + r.rating + '</div></div></div>' +
+      '<p class="rc-desc">' + esc(r.desc) + '</p>' +
+      '<p class="rc-reason">' + esc(r.reason) + '</p>' +
+      '<div class="rc-metrics"><span>多绕 ' + esc(TX.fmtKm(r.detourKm)) + '</span><span>约 +' + r.extraHours + ' 小时</span>' +
+      '<span>约 +' + money(r.extraCost) + '/人</span></div></div>';
+  }
+
+  function renderPlanCard(plan, target, members) {
+    var c = plan.cost;
+    var isLatest = state.viewingVersion == null;
+    var tabs = '<div class="view-tabs">' +
+      '<button class="' + (state.activeTab === 'timeline' ? 'on' : '') + '" data-action="tab" data-tab="timeline">行程时间轴</button>' +
+      '<button class="' + (state.activeTab === 'map' ? 'on' : '') + '" data-action="tab" data-tab="map">地图视图</button></div>';
+    var body = state.activeTab === 'timeline' ? timelineHTML(plan, members)
+      : '<div id="map-canvas"></div><div class="map-legend"><span><i></i> 行程站点</span><span><i class="sun"></i> 采纳的顺路推荐</span>' +
+      '<span>' + (plan.returnToStart ? '连线闭合回起点，' : '') + '为顺序连线，非真实导航路径</span></div>';
+    var costRows = (plan.localMode
+      ? [['市内交通', c.transport], ['门票', c.ticket], ['餐饮', c.food],
+        ['打卡 / 店铺消费', c.spotSpend], ['其他', c.local], ['住宿（当日往返，不计）', 0]]
+      : [['城际交通', c.transport], ['住宿', c.hotel], ['门票', c.ticket], ['餐饮', c.food],
+        ['市内交通', c.local], ['打卡 / 店铺消费', c.spotSpend]]
+    ).map(function (r) { return '<div><span>' + r[0] + '</span><b>' + money(r[1]) + '</b></div>'; }).join('');
+    var tips = '';
+    if (c.overBudget) {
+      var priciest = plan.stops.slice().sort(function (a, b) { return (b.ticket || 0) - (a.ticket || 0); })[0];
+      tips = '<div class="budget-note warn"><b>⚠️ 人均 ' + money(c.perPerson) + ' 已超过最低预算 ' + money(c.limit) + '</b>' +
+        '<ul>' + (priciest && priciest.ticket ? '<li>去掉「' + esc(priciest.name) + '」可省约 ' + money(priciest.ticket * c.people) + '（门票）</li>' : '') +
+        (plan.acceptedSpots && plan.acceptedSpots.length ? '<li>取消 1 个已采纳的顺路推荐，可少一笔门票与绕行成本</li>' : '') +
+        '<li>' + (c.noHotel ? '减少一个收费景点或一顿正餐，能最直接压低人均花费' : '把天数减 1 天，可省一晚住宿与一天餐饮') + '</li></ul></div>';
+    } else {
+      tips = '<div class="budget-note">✅ 人均 ' + money(c.perPerson) + '，在最低预算 ' + money(c.limit) +
+        ' 之内，还剩约 ' + money(c.limit - c.perPerson) + '。' +
+        (c.memberBudgets.length > 1 ? ' 各成员预算：' + c.memberBudgets.map(function (b) { return esc(b.name) + ' ' + money(b.budget); }).join(' / ') : '') +
+        '</div>';
+    }
+    return [
+      '<div class="card">',
+      '  <div class="plan-top"><div><h2>旅行路线方案 <span class="chip">V' + plan.version + '</span>' +
+      ' <span class="chip ' + (plan.localMode ? 'sun' : 'gray') + '">' + esc(plan.tripType || '跨城旅行') + '</span></h2>',
+      '    <div class="p-meta">' + esc(plan.reason) + ' · 由 ' + esc(plan.createdBy) + ' 生成 · ' + ts(plan.createdAt) +
+      ' · 基于 ' + plan.memberNames.length + ' 位成员（' + esc(plan.memberNames.join('、')) + '） · ' +
+      (plan.localMode
+        ? esc(plan.city) + '市内' + (plan.returnToStart ? ' · 最后回到' + esc(plan.origin.name) : ' · 最后一站结束')
+        : '单向串联，终点不回头') + '</div></div>',
+      '    <div class="row wrap"><button class="btn btn-ghost btn-sm" data-action="copy-plan">复制行程</button>' +
+      '      <button class="btn btn-ghost btn-sm" data-action="export-plan">导出文本</button></div>',
+      '  </div>',
+      !isLatest ? '<div class="update-banner" style="margin-bottom:16px">正在查看历史版本 V' + plan.version + '，不是最新版本。' +
+        '<button class="btn btn-soft btn-sm" data-action="back-latest">回到最新版本 →</button></div>' : '',
+      '  <div class="stats">',
+      '    <div class="stat"><div class="s-label">行程天数</div><div class="s-value">' + plan.days.length + '<small>天</small></div></div>',
+      '    <div class="stat"><div class="s-label">途经站点</div><div class="s-value">' + plan.stops.length + '<small>个</small></div></div>',
+      '    <div class="stat"><div class="s-label">估算里程</div><div class="s-value">' + c.km + '<small>km</small></div></div>',
+      '    <div class="stat ' + (c.overBudget ? 'warn' : '') + '"><div class="s-label">人均花费 / 最低预算</div>' +
+      '      <div class="s-value">' + money(c.perPerson) + '<small> / ' + money(c.limit) + '</small></div></div>',
+      '  </div>',
+      plan.dayReason ? '<div class="day-reason">ℹ️ ' + esc(plan.dayReason) + '</div>' : '',
+      routeChainHTML(plan),
+      tabs, body,
+      '  <div class="divider"></div>',
+      '  <div class="section-title"><h3>费用明细</h3><span class="sub">' + c.people + ' 人 · ' + esc(c.mode) + ' · 合计 ' + money(c.total) + '</span></div>',
+      '  <div class="cost-grid">' + costRows + '</div>', tips,
+      '</div>'
+    ].join('');
+  }
+  function timelineHTML(plan, members) {
+    var origin = plan.origin;
+    var emptyDay = (plan.recommendations && plan.recommendations.length && !plan.dismissed)
+      ? '机动日 · 这一天还空着，可以从下面的顺路推荐里挑一个加进来'
+      : '机动日 · 自由活动或补给休息';
+    var originDesc = plan.localMode
+      ? '本次游玩的起点' + (plan.returnToStart ? '，走完一圈会回到这里' : '，行程在最后一站结束') +
+        '；按停留时长与地理位置排出先后顺序'
+      : '第一站从这里开始，按地理顺序串联所有人的目的地';
+    var head = '<div class="stop-list" style="margin-bottom:16px"><div class="stop-item origin">' +
+      '<div class="stop-num">起</div><div class="stop-body"><div class="st-name">从 ' + esc(origin.name) + ' 出发' +
+      ' <span class="chip gray">' + (plan.localMode ? '游玩起点' : '集合点') + '</span></div><div class="st-desc">' +
+      (plan.otherOrigins && plan.otherOrigins.length
+        ? '其他成员起点：' + esc(plan.otherOrigins.join('、')) + '（可自行前往汇合）；' + originDesc
+        : originDesc) +
+      '</div></div></div></div>';
+    return '<div class="timeline">' + head + plan.days.map(function (day) {
+      var hours = day.stops.reduce(function (a, s) { return a + (s.stay || 2); }, 0);
+      return '<div class="day-block"><div class="day-head"><span class="day-badge">Day ' + day.day + '</span>' +
+        '<span class="d-note">' + day.stops.length + ' 个站点 · 约 ' + Math.round(hours) + ' 小时游玩' +
+        (day.startAt ? ' · ' + esc(day.startAt) + ' 出发' : '') +
+        (day.returnAt ? ' · ' + esc(day.returnAt) + ' 回到起点' : '') + '</span></div>' +
+        '<div class="stop-list">' + (day.stops.length ? day.stops.map(function (s, i) {
+          return '<div class="stop-item ' + (s.source === 'recommend' ? 'rec' : '') + '">' +
+            '<div class="stop-num">' + (i + 1) + '</div>' +
+            '<div class="stop-body"><div class="st-name">' + esc(s.name) +
+            (s.arrive ? ' <span class="chip time">' + esc(s.arrive) + '–' + esc(s.leave) + '</span>' : '') +
+            ' <span class="chip ' + (s.source === 'recommend' ? 'sun' : 'gray') + '">' + sourceLabel(s) + '</span></div>' +
+            '<div class="st-desc">' + esc(s.desc || '') + (s.custom ? ' · 自定义地点，位置为估算' : '') + '</div>' +
+            '<div class="st-tags"><span class="chip gray">' + esc(s.city) + '</span><span class="chip gray">' + esc(s.type) + '</span>' +
+            (s.mealHint ? '<span class="chip sun">' + esc(s.mealHint) + '</span>' : '') +
+            ownerNames(s, members) + '</div>' +
+            (s.activities && s.activities.length ? '<details class="stop-act"><summary>🍜 在这站还能做什么（' + s.activities.length + '）</summary>' +
+              '<div class="act-list">' + s.activities.map(function (a) {
+                return '<div class="act-item"><span class="act-kind">' + esc(a.kind) + '</span>' +
+                  '<div style="flex:1;min-width:0"><b>' + esc(a.title) + '</b>' +
+                  '<div class="tiny muted">' + esc(a.note) + '</div></div>' +
+                  '<span class="act-meta">' + esc(a.time) + ' · ' + (a.cost ? money(a.cost) + '/人' : '免费') + '</span></div>';
+              }).join('') + '</div></details>' : '') +
+            '</div>' +
+            '<div class="stop-side"><b>停留 ' + (s.stay || 2) + 'h</b>' +
+            (s.ticket ? '门票 ' + money(s.ticket) : '免费') +
+            (s.spend ? ' · 人均约 ' + money(s.spend) : '') + '</div></div>';
+        }).join('') : '<div class="day-empty">' + emptyDay + '</div>') + '</div></div>';
+    }).join('') + '</div>';
+  }
+
+  /* ---------- 推荐 ---------- */
+  var REC_FILTERS = [
+    ['all', '全部'], ['onRoute', '顺路'], ['cityPick', '初访必去'],
+    ['美食', '美食'], ['自然', '自然'], ['人文', '人文'], ['夜景', '夜景'],
+    ['小众', '小众'], ['拍照', '拍照'], ['亲子', '亲子'], ['休闲', '休闲']
+  ];
+  function renderRecCard(plan, target) {
+    var k = selKey(target, plan), sel = getSel(k);
+    var recs = plan.recommendations || [];
+    var count = recs.filter(function (r) { return sel[r.id]; }).length;
+    var filter = state.recFilter || 'all';
+    var shown = recs.filter(function (r) {
+      return filter === 'all' || r.group === filter || r.type === filter;
+    });
+    var inner;
+    if (plan.dismissed) {
+      inner = '<div class="rec-dismissed">已选择「坚持原路线」，这些推荐没有加入行程。' +
+        '<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" data-action="reconsider">重新考虑推荐</button></div></div>';
+    } else if (!recs.length) {
+      inner = '<div class="rec-dismissed">这条路线附近暂时没有合适的推荐，按你填的清单走就很好。</div>';
+    } else {
+      var groups = [
+        { key: 'onRoute', title: '🛣️ 顺路就能拐过去', sub: '几乎不多走路，适合临时补一个点' },
+        { key: 'cityPick', title: '🏙️ 第一次来，这些也别漏', sub: '途经城市的高分玩法，帮你把这座城玩全' }
+      ];
+      var parts = groups.map(function (g) {
+        var list = shown.filter(function (r) { return (r.group || 'onRoute') === g.key; });
+        if (!list.length) return '';
+        return '<div class="rec-group"><div class="rec-group-head"><b>' + g.title + '</b>' +
+          '<span>' + g.sub + ' · ' + list.length + ' 个</span></div>' +
+          '<div class="rec-grid">' + list.map(function (r) { return recCardHTML(r, sel); }).join('') +
+          '</div></div>';
+      }).join('');
+      inner = '<div class="rec-filter">' + REC_FILTERS.map(function (f) {
+        return '<button class="interest-pill ' + (filter === f[0] ? 'on' : '') +
+          '" data-action="rec-filter" data-value="' + esc(f[0]) + '">' + esc(f[1]) + '</button>';
+      }).join('') + '</div>' +
+        (parts || '<div class="rec-dismissed">这个筛选下暂时没有推荐，换一个标签看看。</div>') +
+        '<div class="rec-actions"><span class="sel-count">已选 ' + count + ' 个 · 当前显示 ' + shown.length + ' 个</span>' +
+        '<button class="btn btn-sun btn-sm" data-action="accept-selected"' + (count ? '' : ' disabled') + '>加入所选，生成新方案</button>' +
+        '<button class="btn btn-ghost btn-sm" data-action="keep-original">坚持原路线</button></div>';
+    }
+    return '<div class="card"><div class="section-title"><h3>✨ 没填进清单、但值得去的地方</h3>' +
+      '<span class="sub">V' + plan.version + ' · 共 ' + recs.length + ' 个候选</span></div>' +
+      '<div class="rec-intro">分两类：一类是<b>顺路</b>、几乎不绕路的；一类是<b>初访必去</b>，专门给第一次来、还不知道这座城市有什么的人。' +
+      '每张卡片都写清多绕多远、多花多久、多花多少钱；勾选加入后会重排路线并生成新版本，也可以坚持原路线。</div>' +
+      inner + '</div>';
+  }
+
+  /* ---------- 版本与差异 ---------- */
+  function renderVersionCard(plans, target) {
+    return '<div class="card"><div class="section-title"><h3>方案版本</h3><span class="sub">共 ' + plans.length + ' 版 · 历史不覆盖</span></div>' +
+      '<div class="version-list">' + plans.slice().reverse().map(function (p) {
+        var on = (state.viewingVersion == null && p === plans[plans.length - 1]) || state.viewingVersion === p.version;
+        return '<button class="version-item ' + (on ? 'on' : '') + '" data-action="view-version" data-version="' + p.version + '">' +
+          '<span class="v-badge">V' + p.version + '</span><span class="v-main"><span class="v-reason">' + esc(p.reason) +
+          ' · ' + p.stops.length + ' 站 · ' + money(p.cost.perPerson) + '/人</span>' +
+          '<span class="v-time">' + esc(p.createdBy) + ' · ' + ts(p.createdAt) + '</span></span><span class="v-arrow">›</span></button>';
+      }).join('') + '</div>' +
+      '<div class="hint">点任意版本可回看。新成员提交偏好后，点「更新方案」就会基于全员最新数据生成下一版。</div></div>';
+  }
+  function renderDiffCard(plan) {
+    var d = plan.diff || { initial: true };
+    var rows = [];
+    function row(tag, label, text) { rows.push('<div class="diff-row"><span class="d-tag ' + tag + '">' + label + '</span><span>' + text + '</span></div>'); }
+    if (d.initial) {
+      row('info', '始', '首个方案：' + esc(d.summary || '') + '，共 ' + plan.stops.length + ' 个站点、' + plan.days.length + ' 天。');
+    } else {
+      if (d.newMembers && d.newMembers.length) row('plus', '+', '新增成员：' + esc(d.newMembers.join('、')) + '，其目的地与愿望地点已并入路线');
+      if (d.addedStops && d.addedStops.length) row('plus', '+', '新增站点：' + esc(d.addedStops.join('、')));
+      if (d.removedStops && d.removedStops.length) row('minus', '−', '移除站点：' + esc(d.removedStops.join('、')));
+      if (d.reordered) row('swap', '⇄', '有 ' + d.reordered + ' 个站点的先后顺序被重新排过');
+      if (d.acceptedDelta > 0) row('plus', '+', '采纳了 ' + d.acceptedDelta + ' 个顺路推荐');
+      var cd = d.costDelta || 0, kd = d.kmDelta || 0, dd = d.dayDelta || 0;
+      row('info', '¥', '人均花费 ' + (cd === 0 ? '持平' : (cd > 0 ? '+' : '−') + money(Math.abs(cd))) +
+        '，里程 ' + (kd === 0 ? '持平' : (kd > 0 ? '+' : '−') + TX.fmtKm(Math.abs(kd))) +
+        '，天数 ' + (dd === 0 ? '不变' : (dd > 0 ? '+' : '−') + Math.abs(dd) + ' 天'));
+      if (!rows.length) row('info', '·', '与上一版相比没有实质变化');
+    }
+    return '<div class="card"><div class="section-title"><h3>这一版改了什么</h3><span class="sub">V' + plan.version +
+      (d.initial ? ' 首版' : ' 对比 V' + (plan.version - 1)) + '</span></div>' +
+      '<div class="diff-box">' + (rows.length ? rows.join('') : '<div class="diff-empty">暂无差异</div>') + '</div></div>';
+  }
+
+  /* ---------- 地图（腾讯地图 GL JS，密钥代理模式，前端无密钥） ---------- */
+  function afterRender(plan) {
+    state.map = null;
+    if (plan && state.activeTab === 'map') initMap(plan);
+  }
+  function initMap(plan) {
+    var el = document.getElementById('map-canvas');
+    if (!el) return;
+    if (window.TMap) { drawMap(plan, el); return; }
+    if (state.mapFailed) { mapFallback(el); return; }
+    var host = (window._TMapSecurityConfig && window._TMapSecurityConfig.serviceHost) || '';
+    var badge = '<div class="map-fallback"><div style="font-size:30px">🗺️</div><p>地图正在加载…</p></div>';
+    el.innerHTML = badge;
+    if (state.mapLoading) return;
+    state.mapLoading = true;
+    var done = false;
+    function finish(ok) {
+      if (done) return; done = true; state.mapLoading = false;
+      var box = document.getElementById('map-canvas');
+      if (!box) return;
+      if (ok && window.TMap) drawMap(plan, box);
+      else { state.mapFailed = true; mapFallback(box); }
+    }
+    var s = document.createElement('script');
+    s.src = 'https://map.qq.com/api/gljs?v=1.exp';
+    s.onload = function () { finish(!!window.TMap); };
+    s.onerror = function () { finish(false); };
+    document.head.appendChild(s);
+    setTimeout(function () { finish(!!window.TMap); }, 7000);
+    if (host.indexOf('__WB_') >= 0) {
+      // 占位符未被运行时替换时仍尝试加载；失败会自动降级为时间轴
+    }
+  }
+  function mapFallback(el) {
+    el.innerHTML = '<div class="map-fallback"><div style="font-size:30px">🧭</div>' +
+      '<p><b>地图暂时不可用</b></p><p class="tiny">可能是当前环境未接入地图服务或网络受限。<br>行程顺序与全部信息在「行程时间轴」里一样完整。</p>' +
+      '<button class="btn btn-soft btn-sm" data-action="tab" data-tab="timeline">切回行程时间轴</button></div>';
+  }
+  function pin(color, text) {
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="36" viewBox="0 0 28 36">' +
+      '<path d="M14 35s12-13.2 12-21A12 12 0 1 0 2 14c0 7.8 12 21 12 21z" fill="' + color + '" stroke="#fff" stroke-width="2"/>' +
+      '<circle cx="14" cy="14" r="5" fill="#fff"/>' +
+      (text ? '<text x="14" y="17.5" text-anchor="middle" font-size="8" font-weight="bold" fill="' + color + '">' + text + '</text>' : '') +
+      '</svg>';
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  }
+  function drawMap(plan, el) {
+    try {
+      var T = window.TMap;
+      var pts = [plan.origin].concat(plan.stops);
+      var lats = pts.map(function (p) { return p.lat; }), lngs = pts.map(function (p) { return p.lng; });
+      var minLat = Math.min.apply(null, lats), maxLat = Math.max.apply(null, lats);
+      var minLng = Math.min.apply(null, lngs), maxLng = Math.max.apply(null, lngs);
+      var span = Math.max(maxLat - minLat, (maxLng - minLng) * 0.75);
+      var zoom = plan.localMode
+        ? (span > 0.6 ? 11 : span > 0.3 ? 12 : span > 0.12 ? 13 : 14)
+        : (span > 18 ? 4 : span > 9 ? 5 : span > 4 ? 6 : span > 2 ? 7 : span > 1 ? 8 : span > 0.5 ? 9 : span > 0.2 ? 10 : 11);
+      var map = new T.Map(el, { center: new T.LatLng((minLat + maxLat) / 2, (minLng + maxLng) / 2), zoom: zoom });
+      state.map = map;
+      // 回程闭环：把起点再接回路径末端
+      var pathPts = plan.returnToStart ? pts.concat([plan.origin]) : pts;
+      var path = pathPts.map(function (p) { return new T.LatLng(p.lat, p.lng); });
+      new T.MultiPolyline({
+        map: map,
+        styles: { route: new T.PolylineStyle({ color: '#0F766E', width: 5, borderWidth: 1, borderColor: '#ffffff' }) },
+        geometries: [{ id: 'route', styleId: 'route', paths: path }]
+      });
+      new T.MultiMarker({
+        map: map,
+        styles: {
+          origin: new T.MarkerStyle({ width: 28, height: 36, anchor: { x: 14, y: 36 }, src: pin('#1b2b2a', '') }),
+          normal: new T.MarkerStyle({ width: 28, height: 36, anchor: { x: 14, y: 36 }, src: pin('#0f766e', '') }),
+          rec: new T.MarkerStyle({ width: 28, height: 36, anchor: { x: 14, y: 36 }, src: pin('#f0a500', '') })
+        },
+        geometries: pts.map(function (p, i) {
+          return { id: 'mk' + i, styleId: i === 0 ? 'origin' : (p.source === 'recommend' ? 'rec' : 'normal'), position: new T.LatLng(p.lat, p.lng) };
+        })
+      });
+      try {
+        new T.MultiLabel({
+          map: map,
+          styles: { lb: new T.LabelStyle({ color: '#1b2b2a', size: 12, offset: { x: 0, y: -16 } }) },
+          geometries: pts.map(function (p, i) {
+            return { id: 'lb' + i, styleId: 'lb', position: new T.LatLng(p.lat, p.lng), content: p.name };
+          })
+        });
+      } catch (e) { /* 标签不可用时忽略，不影响标记与连线 */ }
+    } catch (e) {
+      state.mapFailed = true;
+      mapFallback(el);
+    }
+  }
+
+  /* ---------- 行程文本 ---------- */
+  function planText(plan) {
+    var lines = ['【同行 · 旅行路线 V' + plan.version + '】',
+      '模式：' + (plan.tripType || '跨城旅行') + (plan.localMode ? '（' + plan.city + '市内）' : ''),
+      '出发地：' + plan.origin.name + (plan.localMode ? '（本次游玩起点）' : ''),
+      '成员：' + plan.memberNames.join('、'),
+      '天数：' + plan.days.length + ' 天 · 站点：' + plan.stops.length + ' 个',
+      '人均花费：' + money(plan.cost.perPerson) + '（最低预算 ' + money(plan.cost.limit) + '）' +
+      (plan.cost.noHotel ? ' · 当日往返不含住宿' : ''),
+      '路线顺序：' + [plan.origin.name].concat(plan.stops.map(function (s) { return s.name; }))
+        .concat(plan.returnToStart ? [plan.origin.name] : []).join(' → '), ''];
+    if (plan.dayReason) { lines.push('※ ' + plan.dayReason); lines.push(''); }
+    lines.push('【分段交通】');
+    (plan.legs || []).forEach(function (l) {
+      lines.push('第 ' + l.index + ' 段：' + l.from + ' → ' + l.to + '（' +
+        (l.kmText || l.km + ' km') + (l.isReturn ? '，回程' : '') + '，推荐 ' +
+        l.recommended.name + ' ' + l.recommended.time + '）');
+      l.options.forEach(function (o) {
+        lines.push('   · ' + o.name + '：' + o.time + '，' + o.cost + '。' + o.detail);
+      });
+    });
+    lines.push('');
+    plan.days.forEach(function (d) {
+      lines.push('Day ' + d.day + (d.startAt
+        ? '（' + d.startAt + ' 出发' + (d.returnAt ? '，' + d.returnAt + ' 回到起点' : '') + '）' : ''));
+      if (!d.stops.length) lines.push('  机动日 / 自由活动');
+      d.stops.forEach(function (s, i) {
+        lines.push('  ' + (i + 1) + '. ' + s.name + '（' +
+          (s.arrive ? s.arrive + '–' + s.leave + ' · ' : '') + s.city + ' · 停留 ' + s.stay + 'h' +
+          (s.ticket ? ' · 门票 ' + money(s.ticket) : ' · 免费') +
+          (s.spend ? ' · 人均约 ' + money(s.spend) : '') + '）' +
+          (s.mealHint ? '  ← ' + s.mealHint : ''));
+        (s.activities || []).forEach(function (a) {
+          lines.push('       可打卡：' + a.title + '（' + a.kind + ' · ' + a.time + ' · 约 ' + money(a.cost) + '/人）');
+        });
+      });
+      lines.push('');
+    });
+    var picks = (plan.recommendations || []).filter(function (r) { return r.group === 'cityPick'; });
+    if (picks.length) {
+      lines.push('【第一次来可以补充的地方】');
+      lines.push('  ' + picks.map(function (r) { return r.city + '·' + r.name; }).join('、'));
+      lines.push('');
+    }
+    if (plan.aiInsight) {
+      var ai = plan.aiInsight;
+      lines.push('【AI 行程解读 · ' + (ai.model || 'AI') + '】');
+      if (ai.overview) lines.push('  ' + ai.overview);
+      (ai.dayRhythm || []).forEach(function (d) {
+        lines.push('  ' + (d.day || '') + '：' + (d.text || ''));
+      });
+      (ai.stopTips || []).forEach(function (t) {
+        lines.push('  · ' + (t.name || '') + '（' + (t.time || '建议时段') + '）：' + (t.tip || ''));
+      });
+      if (ai.recommendationAdvice) lines.push('  推荐取舍：' + ai.recommendationAdvice);
+      if (ai.budgetAdvice) lines.push('  预算建议：' + ai.budgetAdvice);
+      if (ai.groupAdvice) lines.push('  同行协调：' + ai.groupAdvice);
+      lines.push('');
+    }
+    lines.push('※ 线路、班次、时长与费用均为估算参考；同城地点使用内置公开地标参考坐标（GCJ-02），不是导航实测值。出行前请以当地地图 App 实时信息为准。');
+    return lines.join('\n');
+  }
+
+  /* ---------- 动作 ---------- */
+  function currentPlan() {
+    if (state.view === 'solo') {
+      var ps = TX.store().solo.plans;
+      return { plan: pickVersion(ps, 'solo'), target: 'solo' };
+    }
+    var room = TX.getRoom(state.roomCode);
+    if (!room) return { plan: null, target: 'room' };
+    return { plan: pickVersion(room.plans, room.code), target: room.code };
+  }
+  function doGenerate() {
+    var f, r;
+    if (state.view === 'solo') {
+      var d = soloDraft();
+      f = TX.normalizeForm(d.form);
+      if (!f.origin || !f.destination) { toast(f.tripType === '同城打卡' ? '请先填写游玩起点和要玩的城市' : '请先填写出发地和目的地', true); return; }
+      r = TX.generateSoloPlan(f, { reason: TX.store().solo.plans.length ? '重新生成路线' : '生成路线' });
+    } else {
+      var room = TX.getRoom(state.roomCode);
+      if (!room) return;
+      var rd = roomDraft(room);
+      f = TX.normalizeForm(rd.form);
+      if (!f.origin || !f.destination) { toast(f.tripType === '同城打卡' ? '请先填写你的游玩起点和要玩的城市' : '请先填写你自己的出发地和目的地', true); return; }
+      var hasPlans = room.plans.length > 0;
+      var hadUpdate = hasPlans ? TX.needsUpdate(room) : false;
+      TX.submitForm(room.code, f);
+      r = TX.generateRoomPlan(room.code, {
+        reason: !hasPlans ? '首次生成方案' : (hadUpdate ? '成员更新 · 方案迭代' : '重新生成方案')
+      });
+    }
+    if (!r.ok) { toast(r.error, true); return; }
+    state.viewingVersion = null;
+    state.selected = {};
+    state.activeTab = 'timeline';
+    state.recFilter = 'all';
+    state.aiError = ''; state.aiNotice = '';
+    render();
+    toast('V' + r.plan.version + ' 方案已生成，路线、交通与推荐都准备好了');
+  }
+
+  function runAIInsight() {
+    if (!window.txDesktop || !window.txDesktop.aiGenerate) {
+      toast('请在桌面版中使用 AI 解读', true); return;
+    }
+    var cp = currentPlan();
+    if (!cp.plan) { toast('请先生成一条路线', true); return; }
+    state.aiLoading = true; state.aiError = ''; state.aiNotice = ''; render();
+    window.txDesktop.aiGenerate({
+      mode: cp.target === 'solo' ? 'solo' : 'room',
+      plan: cp.plan
+    }).then(function (insight) {
+      cp.plan.aiInsight = insight;
+      TX.save();
+      state.aiNotice = '';
+      render();
+      toast('AI 解读已生成并保存到当前版本');
+    }).catch(function (err) {
+      state.aiError = String(err && err.message || err || '未知错误');
+      render();
+      toast('AI 解读失败：' + state.aiError, true);
+    }).finally(function () {
+      state.aiLoading = false; render();
+    });
+  }
+
+  async function openAISettings() {
+    if (!window.txDesktop || !window.txDesktop.getSettings) {
+      toast('请在桌面版中配置 AI 服务', true); return;
+    }
+    var s;
+    try { s = await window.txDesktop.getSettings(); }
+    catch (e) { toast('读取 AI 设置失败', true); return; }
+    showModal('<h3>AI 服务设置</h3>' +
+      '<p class="m-sub">支持 OpenAI 兼容的 chat completions 接口。密钥写入本机 SQLite，由主进程保存与调用，不会下发到页面或其他成员。</p>' +
+      '<div class="form-row"><label class="field-label">接口根地址</label>' +
+      '<input class="input" id="ai-base-url" value="' + esc(s.baseUrl || '') + '" placeholder="https://api.openai.com/v1"></div>' +
+      '<div class="form-row"><label class="field-label">模型名称</label>' +
+      '<input class="input" id="ai-model" value="' + esc(s.model || '') + '" placeholder="gpt-4o-mini"></div>' +
+      '<div class="form-row"><label class="field-label">API 密钥</label>' +
+      '<input class="input" id="ai-api-key" type="password" value="' + esc(s.apiKey || '') + '" placeholder="sk-..." autocomplete="off"></div>' +
+      '<div class="hint">切换服务商后建议点「测试连接」。测试与正式解读都会在本地留下调用记录（不含密钥）。未配置或断网时，路线仍可正常生成。</div>' +
+      '<div class="m-actions">' +
+      '<button class="btn btn-ghost" data-action="close-modal">取消</button>' +
+      '<button class="btn btn-ghost" data-action="ai-test">测试连接</button>' +
+      '<button class="btn btn-primary" data-action="ai-settings-save">保存设置</button></div>');
+  }
+
+  async function saveAISettings() {
+    var baseUrl = document.getElementById('ai-base-url').value.trim();
+    var model = document.getElementById('ai-model').value.trim();
+    var apiKey = document.getElementById('ai-api-key').value.trim();
+    if (!baseUrl || !model) { toast('请填写接口地址与模型名称', true); return; }
+    try {
+      await window.txDesktop.setSettings({ baseUrl: baseUrl, model: model, apiKey: apiKey });
+      closeModal();
+      state.aiNotice = 'AI 设置已保存到本机 SQLite';
+      render();
+      toast('AI 设置已保存');
+    } catch (e) { toast('保存失败：' + String(e && e.message || e), true); }
+  }
+
+  async function testAISettings() {
+    var baseUrl = document.getElementById('ai-base-url').value.trim();
+    var model = document.getElementById('ai-model').value.trim();
+    var apiKey = document.getElementById('ai-api-key').value.trim();
+    if (!baseUrl || !model || !apiKey) { toast('请先填完接口地址、模型与密钥', true); return; }
+    try {
+      await window.txDesktop.setSettings({ baseUrl: baseUrl, model: model, apiKey: apiKey });
+      toast('正在测试 AI 连接…');
+      var r = await window.txDesktop.aiTest();
+      toast('连接成功：' + (r.model || model));
+    } catch (e) { toast('测试失败：' + String(e && e.message || e), true); }
+  }
+
+  function acceptSelected() {
+    var cur = currentPlan();
+    if (!cur.plan) return;
+    var sel = getSel(selKey(cur.target, cur.plan));
+    var ids = Object.keys(sel).filter(function (k) { return sel[k]; });
+    if (!ids.length) { toast('先勾选想加入的推荐', true); return; }
+    var r = cur.target === 'solo'
+      ? TX.generateSoloPlan(TX.normalizeForm(soloDraft().form), { acceptedIds: ids, reason: '采纳 ' + ids.length + ' 个顺路推荐' })
+      : TX.generateRoomPlan(cur.target, { acceptedIds: ids, reason: '采纳 ' + ids.length + ' 个顺路推荐' });
+    if (!r.ok) { toast(r.error, true); return; }
+    state.viewingVersion = null; state.selected = {}; state.activeTab = 'timeline'; state.recFilter = 'all';
+    state.aiError = ''; state.aiNotice = '';
+    render();
+    toast('已加入 ' + ids.length + ' 个地点，生成 V' + r.plan.version);
+  }
+  function render() {
+    state.map = null;
+    if (state.view === 'home') renderHome();
+    else if (state.view === 'solo') renderSolo();
+    else if (state.view === 'room') renderRoom();
+  }
+
+  document.addEventListener('click', function (e) {
+    var el = e.target.closest('[data-action]');
+    if (!el) return;
+    var a = el.getAttribute('data-action');
+    if (el.tagName === 'A') e.preventDefault();
+    var room = state.roomCode ? TX.getRoom(state.roomCode) : null;
+    switch (a) {
+      case 'modal-mask': if (e.target === el) closeModal(); break;
+      case 'close-modal': closeModal(); break;
+      case 'go-home': state.view = 'home'; state.viewingVersion = null; state.activeTab = 'timeline'; render(); window.scrollTo(0, 0); break;
+      case 'mode-solo': state.view = 'solo'; state.viewingVersion = null; state.activeTab = 'timeline'; render(); window.scrollTo(0, 0); break;
+      case 'mode-multi': {
+        var nr = TX.createRoom('我');
+        state.view = 'room'; state.roomCode = nr.code; state.viewingVersion = null; state.activeTab = 'timeline';
+        render(); window.scrollTo(0, 0);
+        toast('房间已创建，邀请码 ' + nr.code + '，快发给同伴吧');
+        break;
+      }
+      case 'join-room': {
+        var codeEl = document.getElementById('join-code'), nameEl = document.getElementById('join-name');
+        var code = (codeEl && codeEl.value || '').trim().toUpperCase();
+        if (!code) { toast('请输入邀请码', true); return; }
+        var jr = TX.joinRoom(code, nameEl && nameEl.value);
+        if (!jr.ok) { toast(jr.error, true); return; }
+        state.view = 'room'; state.roomCode = code; state.viewingVersion = null; state.activeTab = 'timeline';
+        render(); window.scrollTo(0, 0);
+        toast('已进入房间 ' + code + '，先填一下你的偏好吧');
+        break;
+      }
+      case 'open-room': {
+        var c = el.getAttribute('data-code');
+        var or = TX.ensureJoin(c, '');
+        if (!or) { toast('房间不存在', true); return; }
+        state.view = 'room'; state.roomCode = c; state.viewingVersion = null; state.activeTab = 'timeline';
+        render(); window.scrollTo(0, 0);
+        break;
+      }
+      case 'show-rooms': state.view = 'home'; render(); window.scrollTo(0, 0); toast('房间列表在首页右下角'); break;
+      case 'show-help':
+        showModal('<h3>怎么用</h3><p class="m-sub">这是可安装的桌面应用，房间、成员、方案版本和 AI 调用记录都保存在本机 SQLite 数据库。</p>' +
+          '<div class="help-list">' +
+          '<div><span class="h-num">1</span><span><b>两种路线</b>表单顶部可切「同城多点打卡」或「跨城旅行」。同城填具体起点、要玩的城市和一串想去的点，默认排成回到起点的环线；点太多会自动拆成几天。</span></div>' +
+          '<div><span class="h-num">2</span><span><b>多人</b>点「和同伴一起」创建房间，把 6 位邀请码发给同伴。</span></div>' +
+          '<div><span class="h-num">3</span><span><b>一台电脑演示多人</b>在房间页点「新标签页以同伴身份加入」，每个标签页就是一位独立成员，数据实时同步。</span></div>' +
+          '<div><span class="h-num">4</span><span><b>跨设备传递</b>导出「房间快照」文件，对方在首页导入，即可接着协作。</span></div>' +
+          '<div><span class="h-num">5</span><span><b>方案迭代</b>后来者提交偏好后，房间顶部会提示可更新；点更新生成 V2、V3，历史版本与差异都能回看。</span></div>' +
+          '<div><span class="h-num">6</span><span><b>AI 解读</b>生成路线后点「生成 AI 解读」，把已确定的路线讲成每天怎么玩、每站做什么、预算怎么取舍。先在顶部「AI 设置」填 OpenAI 兼容接口与密钥。</span></div>' +
+          '<div><span class="h-num">7</span><span><b>数据说明</b>房间、成员、方案与 AI 调用记录保存在本机 SQLite 数据库；密钥由主进程加密保存，不会发给同伴。</span></div>' +
+          '</div><div class="m-actions"><button class="btn btn-primary" data-action="close-modal">知道了</button></div>');
+        break;
+      case 'add-wish': {
+        var k1 = el.getAttribute('data-form-key');
+        (state.drafts[k1].wishes = state.drafts[k1].wishes || []).push(''); render(); break;
+      }
+      case 'remove-wish': {
+        var k2 = el.getAttribute('data-form-key'), i2 = +el.getAttribute('data-index');
+        state.drafts[k2].wishes.splice(i2, 1);
+        if (!state.drafts[k2].wishes.length) state.drafts[k2].wishes.push('');
+        render(); break;
+      }
+      case 'toggle-interest': {
+        var k3 = el.getAttribute('data-form-key'), v = el.getAttribute('data-value'), d3 = state.drafts[k3];
+        d3.interests = d3.interests || [];
+        var ix = d3.interests.indexOf(v);
+        if (ix >= 0) d3.interests.splice(ix, 1); else d3.interests.push(v);
+        render(); break;
+      }
+      case 'set-seg': {
+        var sk = el.getAttribute('data-form-key'), sg = el.getAttribute('data-seg'), sv = el.getAttribute('data-value');
+        state.drafts[sk][sg] = sg === 'returnToStart' ? sv === 'true' : sv;
+        render(); break;
+      }
+      case 'bulk-wish': {
+        var bk1 = el.getAttribute('data-form-key');
+        state.bulkWish = state.bulkWish === bk1 ? null : bk1;
+        render(); break;
+      }
+      case 'apply-bulk': {
+        var bk2 = el.getAttribute('data-form-key');
+        var ta = document.querySelector('textarea[data-field="bulk"][data-form-key="' + bk2 + '"]');
+        var items = String((ta && ta.value) || '').split(/[\n,，、;；]+/)
+          .map(function (x) { return x.trim(); }).filter(Boolean);
+        if (!items.length) { toast('先粘贴或输入想去的地点', true); break; }
+        var curW = (state.drafts[bk2].wishes || []).filter(function (w) { return String(w || '').trim(); });
+        items.forEach(function (it) { if (curW.indexOf(it) < 0) curW.push(it); });
+        state.drafts[bk2].wishes = curW;
+        state.bulkWish = null;
+        render();
+        toast('已加入 ' + items.length + ' 个地点，共 ' + curW.length + ' 个');
+        break;
+      }
+      case 'generate': doGenerate(); break;
+      case 'ai-generate': runAIInsight(); break;
+      case 'ai-settings': openAISettings(); break;
+      case 'ai-settings-save': saveAISettings(); break;
+      case 'ai-test': testAISettings(); break;
+      case 'save-form': {
+        if (!room) break;
+        var rd = roomDraft(room);
+        var sr = TX.submitForm(room.code, rd.form);
+        if (!sr.ok) { toast(sr.error, true); break; }
+        render(); toast('偏好已保存，' + (room.plans.length ? '可以更新方案了' : '可以生成方案了'));
+        break;
+      }
+      case 'reset-solo':
+        showModal('<h3>清空单人方案？</h3><p class="m-sub">会删除当前填写内容和全部历史版本，且不可恢复。</p>' +
+          '<div class="m-actions"><button class="btn btn-ghost" data-action="close-modal">取消</button>' +
+          '<button class="btn btn-danger" data-action="confirm-reset">确认清空</button></div>');
+        break;
+      case 'confirm-reset':
+        TX.resetSolo(); state.drafts.solo = null; delete state.drafts.solo; state.viewingVersion = null; state.selected = {};
+        closeModal(); render(); toast('已清空'); break;
+      case 'toggle-rec': {
+        var cp = currentPlan(); if (!cp.plan) break;
+        var sk = selKey(cp.target, cp.plan), s = getSel(sk), id = el.getAttribute('data-rec-id');
+        s[id] = !s[id]; render(); break;
+      }
+      case 'accept-selected': acceptSelected(); break;
+      case 'keep-original': {
+        var cp2 = currentPlan(); if (!cp2.plan) break;
+        TX.setDismissed(cp2.target, cp2.plan.version);
+        render(); toast('已坚持原路线，推荐没有加入行程'); break;
+      }
+      case 'reconsider': {
+        var cp3 = currentPlan(); if (!cp3.plan) break;
+        cp3.plan.dismissed = false;
+        (cp3.plan.recommendations || []).forEach(function (r) { r.dismissed = false; });
+        TX.save(); render(); break;
+      }
+      case 'view-version': state.viewingVersion = +el.getAttribute('data-version'); state.selected = {}; render(); break;
+      case 'back-latest': state.viewingVersion = null; state.selected = {}; render(); break;
+      case 'tab': state.activeTab = el.getAttribute('data-tab'); render(); break;
+      case 'rec-filter': state.recFilter = el.getAttribute('data-value'); render(); break;
+      case 'copy-code': if (room) copyText(room.code, '邀请码已复制：' + room.code); break;
+      case 'copy-link': {
+        if (!room) break;
+        var base = location.href.split('?')[0];
+        copyText(base + '?room=' + room.code, '邀请链接已复制，发给同伴即可'); break;
+      }
+      case 'new-tab-join': {
+        if (!room) break;
+        var url = location.href.split('?')[0] + '?room=' + room.code + '&as=new';
+        var w = window.open(url, '_blank');
+        if (w) toast('已在新标签页以新成员身份打开，两个标签页数据会实时同步');
+        else { copyText(url, '弹窗被拦截，链接已复制，请手动在新标签页打开'); }
+        break;
+      }
+      case 'export-room': {
+        if (!room) break;
+        var json = TX.exportRoom(room.code);
+        if (json) { download('同行-房间-' + room.code + '.json', json); toast('房间快照已导出'); }
+        break;
+      }
+      case 'import-room': fileInput.click(); break;
+      case 'toggle-lock': {
+        if (!room) break;
+        room.status = room.status === 'locked' ? 'open' : 'locked';
+        TX.save(); render(); toast(room.status === 'locked' ? '房间已锁定' : '房间已解锁'); break;
+      }
+      case 'delete-room':
+        if (!room) break;
+        showModal('<h3>删除房间 ' + esc(room.code) + '？</h3><p class="m-sub">成员偏好、全部方案版本都会一并删除，且不可恢复。</p>' +
+          '<div class="m-actions"><button class="btn btn-ghost" data-action="close-modal">取消</button>' +
+          '<button class="btn btn-danger" data-action="confirm-delete">确认删除</button></div>');
+        break;
+      case 'confirm-delete':
+        TX.deleteRoom(state.roomCode); state.roomCode = null; state.view = 'home';
+        closeModal(); render(); toast('房间已删除'); break;
+      case 'copy-plan': {
+        var cp4 = currentPlan(); if (cp4.plan) copyText(planText(cp4.plan), '行程文本已复制'); break;
+      }
+      case 'export-plan': {
+        var cp5 = currentPlan();
+        if (cp5.plan) { download('同行-行程-V' + cp5.plan.version + '.txt', planText(cp5.plan), 'text/plain;charset=utf-8'); toast('行程已导出'); }
+        break;
+      }
+    }
+  });
+
+  document.addEventListener('input', function (e) {
+    var t = e.target, field = t.getAttribute && t.getAttribute('data-field');
+    if (!field) return;
+    var key = t.getAttribute('data-form-key'), d = state.drafts[key];
+    if (!d) return;
+    if (field === 'wish') d.wishes[+t.getAttribute('data-index')] = t.value;
+    else if (field === 'budget' || field === 'days') d[field] = t.value;
+    else d[field] = t.value;
+  });
+
+  fileInput.addEventListener('change', function () {
+    var f = fileInput.files && fileInput.files[0];
+    if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var r = TX.importRoom(String(reader.result));
+      if (!r.ok) { toast(r.error, true); return; }
+      TX.ensureJoin(r.room.code, '');
+      state.view = 'room'; state.roomCode = r.room.code; state.viewingVersion = null; state.activeTab = 'timeline';
+      render(); toast('房间 ' + r.room.code + ' 已导入');
+    };
+    reader.readAsText(f, 'utf-8');
+    fileInput.value = '';
+  });
+
+  /* 其他标签页数据变化时自动刷新当前界面 */
+  TX.onSync(function () { render(); });
+
+  /* 启动时处理邀请链接 */
+  function boot() {
+    var q = new URLSearchParams(location.search);
+    var code = (q.get('room') || '').trim().toUpperCase();
+    if (code) {
+      if (q.get('as') === 'new') TX.forceNewIdentity(code);
+      var r = TX.ensureJoin(code, '');
+      if (r) {
+        state.view = 'room'; state.roomCode = code; state.activeTab = 'timeline';
+        render();
+        toast('已通过邀请链接进入房间 ' + code);
+        return;
+      }
+      toast('邀请码无效或房间不存在', true);
+    }
+    render();
+  }
+
+  window.TX_UI = {
+    state: state,
+    toast: toast,
+    showModal: showModal,
+    render: render,
+    currentPlan: currentPlan,
+    planText: planText
+  };
+  boot();
+})();

@@ -1,0 +1,863 @@
+/* 同行 · 核心逻辑：本地存储、房间协作、路线生成、顺路推荐、版本迭代 */
+(function (global) {
+  'use strict';
+  var D = global.TX_DATA;
+  var KEY = 'tongxing.v1';
+  var CHANNEL = 'tongxing-sync';
+  var bc = null;
+  try { bc = new BroadcastChannel(CHANNEL); } catch (e) { bc = null; }
+  var desktop = !!(global.txDesktop && global.txDesktop.desktop);
+
+  function storageGet(key) {
+    return desktop ? global.txDesktop.getState() : localStorage.getItem(key);
+  }
+  function storageSet(key, value) {
+    if (desktop) {
+      try {
+        Promise.resolve(global.txDesktop.setState(value)).catch(function (err) {
+          window.dispatchEvent(new CustomEvent('tx-storage-error', { detail: String(err && err.message || err) }));
+        });
+      } catch (e) {
+        window.dispatchEvent(new CustomEvent('tx-storage-error', { detail: String(e && e.message || e) }));
+      }
+    } else {
+      localStorage.setItem(key, value);
+    }
+  }
+
+  function defaultStore() {
+    return { rooms: {}, solo: { form: null, plans: [] }, seq: 1 };
+  }
+  var store;
+  function load() {
+    try {
+      var raw = storageGet(KEY);
+      if (!raw) return defaultStore();
+      var s = JSON.parse(raw);
+      if (!s.rooms) s.rooms = {};
+      if (!s.solo) s.solo = { form: null, plans: [] };
+      if (!s.seq) s.seq = 1;
+      return s;
+    } catch (e) { return defaultStore(); }
+  }
+  store = load();
+
+  function save(silent) {
+    try { storageSet(KEY, JSON.stringify(store)); } catch (e) { }
+    if (!silent && bc) { try { bc.postMessage({ t: 'sync', at: Date.now() }); } catch (e) { } }
+  }
+  function reload() { store = load(); }
+
+  function onSync(fn) {
+    window.addEventListener('storage', function (e) { if (e.key === KEY) { reload(); fn(); } });
+    if (bc) bc.onmessage = function (e) { if (e.data && e.data.t === 'sync') { reload(); fn(); } };
+  }
+
+  function uid(p) { return (p || 'id') + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+  function code6() {
+    var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', s = '';
+    for (var i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
+    return s;
+  }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  function num(v, d) { var n = parseFloat(v); return isFinite(n) && n > 0 ? n : d; }
+
+  /* ---------- 身份（每个标签页独立，方便在一台电脑上演示多人） ---------- */
+  function myId(roomCode) {
+    var k = 'tongxing.me.' + roomCode;
+    var v = sessionStorage.getItem(k);
+    if (!v) { v = uid('m'); sessionStorage.setItem(k, v); }
+    return v;
+  }
+  function forceNewIdentity(roomCode) {
+    sessionStorage.setItem('tongxing.me.' + roomCode, uid('m'));
+    return myId(roomCode);
+  }
+  function memberByMe(room) {
+    var id = myId(room.code);
+    for (var i = 0; i < room.members.length; i++) if (room.members[i].id === id) return room.members[i];
+    return null;
+  }
+
+  /* ---------- 房间 ---------- */
+  function createRoom(ownerName) {
+    var code = code6(), i = 0;
+    while (store.rooms[code] && i++ < 50) code = code6();
+    var id = forceNewIdentity(code);
+    var room = {
+      code: code, createdAt: Date.now(), ownerId: id, status: 'open',
+      members: [{ id: id, name: (ownerName || '我').trim() || '我', joinedAt: Date.now(), submittedAt: null, form: emptyForm() }],
+      plans: [], currentVersion: 0, updates: 0
+    };
+    store.rooms[code] = room;
+    save();
+    return room;
+  }
+  function emptyForm() {
+    return {
+      name: '', origin: '', destination: '', wishes: [''], budget: 3000, days: 4,
+      interests: [], transport: '公共交通', pace: '宽松', date: '',
+      tripType: '同城打卡', returnToStart: true
+    };
+  }
+  function getRoom(code) { return store.rooms[String(code || '').trim().toUpperCase()] || null; }
+  function joinRoom(code, name) {
+    var room = getRoom(code);
+    if (!room) return { ok: false, error: '没有找到这个房间，请检查邀请码' };
+    if (room.status === 'locked') return { ok: false, error: '房间已锁定，暂时无法加入' };
+    var id = forceNewIdentity(room.code);
+    var m = { id: id, name: (name || '').trim() || '同伴' + (room.members.length + 1), joinedAt: Date.now(), submittedAt: null, form: emptyForm() };
+    m.form.name = m.name;
+    room.members.push(m);
+    save();
+    return { ok: true, room: room, member: m };
+  }
+  function ensureJoin(code, name) {
+    var room = getRoom(code);
+    if (!room) return null;
+    var m = memberByMe(room);
+    if (!m) {
+      var id = myId(room.code);
+      m = { id: id, name: (name || '').trim() || '同伴' + (room.members.length + 1), joinedAt: Date.now(), submittedAt: null, form: emptyForm() };
+      m.form.name = m.name;
+      room.members.push(m);
+      save();
+    }
+    return room;
+  }
+  function updateMemberName(code, name) {
+    var room = getRoom(code); if (!room) return;
+    var m = memberByMe(room); if (!m) return;
+    m.name = (name || '').trim() || m.name;
+    m.form.name = m.name;
+    save();
+  }
+  function submitForm(code, form) {
+    var room = getRoom(code); if (!room) return { ok: false, error: '房间不存在' };
+    var m = memberByMe(room); if (!m) return { ok: false, error: '你不在房间中' };
+    var f = normalizeForm(form);
+    var local = f.tripType === '同城打卡';
+    if (!f.origin) return { ok: false, error: local ? '请填写本次游玩的起点' : '请填写出发地' };
+    if (!f.destination) return { ok: false, error: local ? '请填写要玩的城市' : '请填写目的地' };
+    if (local && !f.wishes.length) return { ok: false, error: '同城打卡请至少填一个想去的地方' };
+    m.name = f.name || m.name;
+    m.form = f;
+    m.submittedAt = Date.now();
+    room.updates = (room.updates || 0) + 1;
+    save();
+    return { ok: true, room: room, member: m };
+  }
+  function normalizeForm(f) {
+    f = f || {};
+    var base = emptyForm();
+    var out = {
+      name: (f.name || base.name).trim(),
+      origin: (f.origin || '').trim(),
+      destination: (f.destination || '').trim(),
+      wishes: (f.wishes || []).map(function (w) { return String(w || '').trim(); }).filter(Boolean),
+      budget: num(f.budget, 3000),
+      days: Math.min(14, Math.max(1, Math.round(num(f.days, 4)))),
+      interests: Array.isArray(f.interests) ? f.interests.slice() : [],
+      transport: f.transport || '公共交通',
+      pace: f.pace || '宽松',
+      date: f.date || '',
+      tripType: f.tripType === '跨城旅行' ? '跨城旅行' : '同城打卡',
+      returnToStart: f.returnToStart === undefined ? true : !!f.returnToStart
+    };
+    return out;
+  }
+  function deleteRoom(code) {
+    delete store.rooms[code]; save();
+  }
+  function allRooms() {
+    return Object.keys(store.rooms).map(function (k) { return store.rooms[k]; })
+      .sort(function (a, b) { return b.createdAt - a.createdAt; });
+  }
+  function exportRoom(code) {
+    var room = getRoom(code); if (!room) return null;
+    return JSON.stringify({ app: 'tongxing', version: 1, exportedAt: Date.now(), room: room }, null, 2);
+  }
+  function importRoom(text) {
+    try {
+      var data = JSON.parse(text);
+      var room = data.room || data;
+      if (!room || !room.code || !Array.isArray(room.members)) throw new Error('bad');
+      room.code = String(room.code).toUpperCase();
+      room.plans = room.plans || [];
+      room.members = room.members || [];
+      store.rooms[room.code] = room;
+      save();
+      return { ok: true, room: room };
+    } catch (e) { return { ok: false, error: '文件格式不正确，请选择本网站导出的房间快照' }; }
+  }
+
+  /* ---------- 地理与路线 ---------- */
+  function rad(x) { return x * Math.PI / 180; }
+  function dist(a, b) {
+    var R = 6371, dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+    var s = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    // 米级精度（km 保留 3 位），同城几百米的差异才不会被抹平
+    return Math.round(2 * R * Math.asin(Math.sqrt(s)) * 1000) / 1000;
+  }
+  function fmtKm(km) {
+    var v = Math.max(0, Number(km) || 0);
+    return v < 1 ? Math.round(v * 1000) + ' m' : (Math.round(v * 10) / 10) + ' km';
+  }
+  function stopFromName(name, source, ownerIds, extra) {
+    var sp = D.lookupSpot(name);
+    var r = D.resolve(name, extra && extra.city);
+    return {
+      id: 'st_' + String(name).replace(/\s/g, ''),
+      name: name, city: r.city,
+      lat: r.lat, lng: r.lng,
+      type: sp ? sp.type : (r.type || '自定义'), ticket: sp ? sp.ticket : 0,
+      stay: sp ? sp.stay : 2, rating: sp ? sp.rating : 4.2,
+      desc: sp ? sp.desc : '你添加的地点，位置按所选城市估算',
+      slot: r.slot || (sp && sp.slot) || 'any',
+      spend: r.spend || (sp && sp.spend) || 0,
+      real: !!r.real, cityLevel: !!r.cityLevel,
+      source: source, ownerIds: ownerIds || [],
+      custom: !sp, approx: r.approx, hotel: r.hotel || 260
+    };
+  }
+  // 目标函数：总里程 +（闭环时）回起点距离 + 时段错位的惩罚
+  function pathCost(origin, path, loop, slotWeight) {
+    var total = 0, prev = origin, i;
+    for (i = 0; i < path.length; i++) { total += dist(prev, path[i]); prev = path[i]; }
+    if (loop && path.length) total += dist(prev, origin);
+    if (slotWeight && path.length > 1) {
+      for (i = 0; i < path.length; i++) {
+        var slot = path[i].slot || 'any';
+        if (slot === 'any') continue;
+        total += Math.abs(i / (path.length - 1) - D.slotRank(slot)) * slotWeight;
+      }
+    }
+    return total;
+  }
+  // 2-opt：反转片段消除交叉路线，让同城多点少走回头路
+  function twoOpt(origin, path, loop, slotWeight) {
+    var best = path.slice(), bestCost = pathCost(origin, best, loop, slotWeight);
+    var improved = true, guard = 0;
+    while (improved && guard++ < 30) {
+      improved = false;
+      for (var i = 0; i < best.length - 1; i++) {
+        for (var j = i + 1; j < best.length; j++) {
+          var cand = best.slice(0, i).concat(best.slice(i, j + 1).reverse(), best.slice(j + 1));
+          var c = pathCost(origin, cand, loop, slotWeight);
+          if (c < bestCost - 0.001) { best = cand; bestCost = c; improved = true; }
+        }
+      }
+    }
+    return best;
+  }
+  function orderStops(origin, list, opts) {
+    opts = opts || {};
+    var rest = list.slice(), cur = origin, out = [];
+    while (rest.length) {
+      var best = 0, bd = Infinity;
+      for (var i = 0; i < rest.length; i++) {
+        var d = dist(cur, rest[i]);
+        if (d < bd) { bd = d; best = i; }
+      }
+      var n = rest.splice(best, 1)[0];
+      out.push(n); cur = n;
+    }
+    if (!opts.localMode) {
+      // 跨城：城市目的地排在同城景点之前，作为「抵达某城市」的锚点
+      out.slice().forEach(function (cs) {
+        if (!D.CITIES[cs.name]) return;
+        var at = out.indexOf(cs), first = -1, k;
+        for (k = 0; k < out.length; k++) {
+          if (out[k] !== cs && out[k].city === cs.name) { first = k; break; }
+        }
+        if (first >= 0 && first < at) { out.splice(at, 1); out.splice(first, 0, cs); }
+      });
+    }
+    if (opts.loop || opts.slotWeight) out = twoOpt(origin, out, !!opts.loop, opts.slotWeight || 0);
+    return out;
+  }
+  function majority(arr, fallback) {
+    var c = {}, best = fallback, n = 0;
+    arr.forEach(function (v) {
+      if (!v) return;
+      c[v] = (c[v] || 0) + 1;
+      if (c[v] > n) { n = c[v]; best = v; }
+    });
+    return best;
+  }
+  function buildBase(roomLike) {
+    var members = roomLike.members.filter(function (m) { return m.submittedAt && m.form; });
+    if (!members.length) return null;
+    var tripType = majority(members.map(function (m) { return m.form.tripType || '同城打卡'; }), '同城打卡');
+    var localMode = tripType === '同城打卡';
+    var retVotes = members.filter(function (m) { return m.form.returnToStart !== false; }).length;
+    var returnToStart = retVotes >= Math.ceil(members.length / 2);
+
+    var origins = {}, firstOrigin = '';
+    members.forEach(function (m) {
+      var o = m.form.origin;
+      origins[o] = (origins[o] || 0) + 1;
+      if (!firstOrigin) firstOrigin = o;
+    });
+    var startName = firstOrigin, max = 0;
+    Object.keys(origins).forEach(function (k) { if (origins[k] > max) { max = origins[k]; startName = k; } });
+
+    // 同城：目的地只用来确定「在哪个城市玩」，不再作为行程中的一个站点
+    var cityName = majority(members.map(function (m) { return m.form.destination; }), '');
+    var city = localMode
+      ? (D.findCity(cityName) || D.findCity(startName) || D.CITIES['北京']).name
+      : '';
+    var origin = stopFromName(startName, 'origin', [], { city: city || startName });
+
+    var seen = {}, raw = [];
+    function add(name, source, ids) {
+      if (!name || seen[name]) return;
+      seen[name] = 1;
+      raw.push(stopFromName(name, source, ids, { city: city || origin.city }));
+    }
+    members.forEach(function (m) {
+      if (!localMode) add(m.form.destination, 'destination', [m.id]);
+      (m.form.wishes || []).forEach(function (w) { add(w, 'wish', [m.id]); });
+    });
+    return {
+      origin: origin, rawStops: raw, members: members,
+      otherOrigins: Object.keys(origins).filter(function (k) { return k !== startName; }),
+      tripType: tripType, localMode: localMode, returnToStart: returnToStart,
+      city: city || origin.city
+    };
+  }
+  function bestInsertIndex(origin, stops, spot) {
+    var best = 0, bd = Infinity, bestDetour = 0, isExtension = false;
+    for (var i = 0; i < stops.length; i++) {
+      var a = i === 0 ? origin : stops[i - 1], b = stops[i];
+      var detour = dist(a, spot) + dist(spot, b) - dist(a, b);
+      if (detour < bd) { bd = detour; best = i; bestDetour = detour; isExtension = false; }
+    }
+    if (stops.length) {
+      var last = stops[stops.length - 1], tail = dist(last, spot);
+      if (tail < 70 && tail < bd) { best = stops.length; bestDetour = tail; isExtension = true; }
+    }
+    return { index: best, detour: Math.max(0, Math.round(bestDetour)), extension: isExtension };
+  }
+  function applyAccepted(origin, stops, accepted) {
+    var out = stops.slice();
+    accepted.forEach(function (s) {
+      var pos = bestInsertIndex(origin, out, s);
+      out.splice(pos.index, 0, s);
+    });
+    return out;
+  }
+  function splitDays(stops, days, pace) {
+    var cap = pace === '紧凑' ? 11 : 7.5, groups = [], i;
+    for (i = 0; i < days; i++) groups.push([]);
+    var day = 0, used = 0;
+    stops.forEach(function (s) {
+      var h = s.stay || 2;
+      if (used + h > cap && day < days - 1 && groups[day].length) { day++; used = 0; }
+      groups[day].push(s); used += h;
+    });
+    return groups.map(function (g, idx) { return { day: idx + 1, stops: g }; });
+  }
+  function computeCost(origin, stops, days, members, pace, opts) {
+    opts = opts || {};
+    var people = Math.max(1, members.length);
+    var km = 0, prev = origin;
+    stops.forEach(function (s) { km += dist(prev, s); prev = s; });
+    if (opts.loop && stops.length) km += dist(prev, origin);
+    var mode = members[0] && members[0].form.transport === '自驾' ? '自驾' : '公共交通';
+    var legs = opts.legs || [];
+    var spotSpend = Math.round(stops.reduce(function (a, s) { return a + (s.spend || 0); }, 0) * people);
+    // 同城按市内段数计费，跨城按里程计费
+    var transport = mode === '自驾' ? Math.round(km * 1.15)
+      : (opts.localMode ? Math.round((legs.length * 4 + km * 0.5) * people) : Math.round(km * 0.55 * people));
+    var avgHotel = stops.length ? Math.round(stops.reduce(function (a, s) { return a + (s.hotel || 260); }, 0) / stops.length) : 260;
+    var nights = Math.max(0, days - 1);
+    // 同城当日往返默认不含住宿
+    var hotel = opts.localMode ? 0 : nights * avgHotel * Math.ceil(people / 2);
+    var ticket = Math.round(stops.reduce(function (a, s) { return a + (s.ticket || 0); }, 0) * people);
+    var food = days * (pace === '紧凑' ? 100 : 120) * people;
+    var local = days * (opts.localMode ? 20 : 35) * people;
+    var total = transport + hotel + ticket + food + local + spotSpend;
+    var budgets = members.map(function (m) { return num(m.form.budget, 3000); });
+    var limit = Math.min.apply(null, budgets);
+    return {
+      transport: transport, hotel: hotel, ticket: ticket, food: food, local: local,
+      spotSpend: spotSpend, noHotel: !!opts.localMode,
+      total: total, perPerson: Math.round(total / people), limit: limit, people: people,
+      mode: mode, km: Math.round(km * 10) / 10, days: days, overBudget: Math.round(total / people) > limit,
+      memberBudgets: members.map(function (m) { return { name: m.name, budget: num(m.form.budget, 3000) }; })
+    };
+  }
+
+  /* ---------- 分段交通方案 ---------- */
+  function yuan(n) { return '¥' + Math.round(n || 0).toLocaleString('zh-CN'); }
+  function minutesText(m) {
+    m = Math.max(1, Math.round(m));
+    if (m < 60) return m + ' 分钟';
+    var h = Math.floor(m / 60), r = m % 60;
+    return h + ' 小时' + (r ? ' ' + r + ' 分' : '');
+  }
+  function legOptions(a, b, km, idx, selfDrive, localMode, ta, tb) {
+    var options = [], recKey;
+
+    if (localMode) {
+      // 同城：只给步行 / 骑行 / 地铁公交 / 打车，距离精确到米
+      if (km <= 2.2) {
+        var walkMin = Math.max(2, Math.round(km / 4.5 * 60));
+        options.push({
+          key: 'walk', icon: '🚶', name: '步行', time: minutesText(walkMin), minutes: walkMin,
+          cost: '免费',
+          detail: km < 1 ? '只有 ' + fmtKm(km) + '，走过去最省事' : '沿主路步行，顺路还能看看街景'
+        });
+      }
+      if (km <= 9) {
+        var bikeMin = Math.max(5, Math.round(km / 14 * 60 + 4));
+        options.push({
+          key: 'bike', icon: '🚲', name: '骑行 / 共享单车', time: minutesText(bikeMin), minutes: bikeMin,
+          cost: '约 ' + yuan(2) + '–' + yuan(5) + ' / 人',
+          detail: '短距离最灵活，留意非机动车道与还车点'
+        });
+      }
+      var cline1 = tb.metro[idx % tb.metro.length], cline2 = tb.metro[(idx + 2) % tb.metro.length];
+      var cbus = tb.bus[idx % tb.bus.length];
+      var cstations = Math.max(1, Math.round(km / 1.2));
+      var cmetroMin = Math.round(7 + km / 24 * 60 + (km > 6 ? 6 : 0));
+      options.push({
+        key: 'transit', icon: '🚇', name: '地铁 / 公交', time: minutesText(cmetroMin), minutes: cmetroMin,
+        cost: '约 ' + yuan(km > 15 ? 6 : 3) + ' / 人',
+        detail: '乘 ' + cline1 + (km > 6 ? '，换乘 ' + cline2 : '') + '，约 ' + cstations +
+          ' 站；也可搭 ' + cbus + '（约 ' + minutesText(cmetroMin + 8) + '）',
+        lines: [cline1, cline2, cbus]
+      });
+      var taxiMin = Math.max(5, Math.round(km / 26 * 60 + 5));
+      options.push({
+        key: selfDrive ? 'drive' : 'taxi', icon: selfDrive ? '🚗' : '🚕',
+        name: selfDrive ? '自驾' : '打车 / 网约车', time: minutesText(taxiMin), minutes: taxiMin,
+        cost: selfDrive ? '油费+停车约 ' + yuan(km * 0.9 + 10) : '约 ' + yuan(ta.start + Math.max(0, km - 3) * ta.perKm) + ' / 车',
+        detail: selfDrive ? '同城短途，注意老城区停车不便' : '门到门，含等车约 5 分钟；晚高峰会更久'
+      });
+      if (km <= 1.2) recKey = 'walk';
+      else if (km <= 5) recKey = selfDrive ? 'drive' : 'bike';
+      else recKey = selfDrive ? 'drive' : 'transit';
+      options.forEach(function (o) { o.recommended = o.key === recKey; });
+      return options;
+    }
+
+    // 跨城：打车/自驾、高铁城际、长途大巴、飞机，超长距离不再显示全程打车
+    if (km <= 400) {
+      var driveMin = Math.max(8, Math.round(km / 32 * 60 + 6));
+      options.push({
+        key: selfDrive ? 'drive' : 'taxi', icon: selfDrive ? '🚗' : '🚕',
+        name: selfDrive ? '自驾' : '打车 / 网约车',
+        time: minutesText(driveMin), minutes: driveMin,
+        cost: selfDrive ? '油费+过路费约 ' + yuan(km * 0.9) : '约 ' + yuan(ta.start + Math.max(0, km - 3) * ta.perKm) + ' / 车',
+        detail: selfDrive ? '从 ' + a.city + ' 往 ' + b.city + ' 方向行驶，已含市区拥堵预留'
+          : '门到门，含等车约 5 分钟；晚高峰可能再久一些'
+      });
+    }
+    if (km <= 2.2) options.push({
+      key: 'walk', icon: '🚶', name: '步行', time: minutesText(km / 4.5 * 60),
+      minutes: Math.max(2, Math.round(km / 4.5 * 60)), cost: '免费', detail: '沿主路步行过去就好'
+    });
+    if (km <= 9) options.push({
+      key: 'bike', icon: '🚲', name: '骑行 / 共享单车', time: minutesText(km / 14 * 60 + 4),
+      minutes: Math.max(5, Math.round(km / 14 * 60 + 4)),
+      cost: '约 ' + yuan(2) + '–' + yuan(5) + ' / 人', detail: '适合短距离接驳'
+    });
+    if (km < 45) {
+      var line1 = tb.metro[idx % tb.metro.length], line2 = tb.metro[(idx + 2) % tb.metro.length];
+      var busLine = tb.bus[idx % tb.bus.length], stations = Math.max(2, Math.round(km / 1.6));
+      var metroMin = Math.round(6 + km / 26 * 60 + (km > 12 ? 7 : 0));
+      var busMin = Math.round(8 + km / 16 * 60);
+      options.push({
+        key: 'transit', icon: '🚇', name: '地铁 / 公交', time: minutesText(metroMin), minutes: metroMin,
+        cost: '约 ' + yuan(km > 20 ? 6 : 4) + ' / 人',
+        detail: '乘 ' + line1 + (km > 12 ? '，换乘 ' + line2 : '') + '，约 ' + stations +
+          ' 站；也可乘 ' + busLine + ' 公交（约 ' + minutesText(busMin) + '）',
+        lines: [line1, line2, busLine]
+      });
+    } else {
+      var railMin = Math.round(km / 210 * 60 + 35);
+      var m1 = ta.metro[idx % ta.metro.length], m2 = tb.metro[(idx + 1) % tb.metro.length];
+      var bus1 = ta.bus[idx % ta.bus.length], bus2 = tb.bus[(idx + 1) % tb.bus.length];
+      options.push({
+        key: 'transit', icon: '🚄', name: '高铁 / 城际 + 市内接驳', time: minutesText(railMin), minutes: railMin,
+        cost: '约 ' + yuan(km * 0.45) + ' / 人',
+        detail: '乘 ' + m1 + ' 或 ' + bus1 + ' 到 ' + ta.hub + ' → 高铁/动车（约 ' +
+          minutesText(km / 210 * 60) + '）→ 落地换乘 ' + m2 + ' 或 ' + bus2 + ' 到 ' + b.name + ' 附近',
+        lines: [m1, m2, bus1, bus2]
+      });
+      if (km <= 800) {
+        var coachMin = Math.round(km / 65 * 60 + 25);
+        options.push({
+          key: 'coach', icon: '🚌', name: '长途大巴', time: minutesText(coachMin), minutes: coachMin,
+          cost: '约 ' + yuan(km * 0.3) + ' / 人',
+          detail: '从 ' + a.city + ' 客运站发车到 ' + b.city + '，可乘 ' + bus1 + ' 到客运站；班次以当天为准'
+        });
+      }
+      if (km >= 500) {
+        var flyMin = Math.round(km / 700 * 60 + 150);
+        options.push({
+          key: 'plane', icon: '✈️', name: '飞机 + 机场接驳', time: minutesText(flyMin), minutes: flyMin,
+          cost: '约 ' + yuan(km * 0.6 + 120) + ' / 人',
+          detail: '乘 ' + m1 + ' / 机场大巴到机场 → 飞行约 ' + minutesText(km / 700 * 60) +
+            ' → 落地乘 ' + m2 + ' 或 ' + bus2 + ' 进城；已含候机与往返机场时间',
+          lines: [m1, m2, bus1, bus2]
+        });
+      }
+    }
+    if (km <= 1.2) recKey = 'walk';
+    else if (km <= 5) recKey = selfDrive ? 'drive' : 'bike';
+    else if (selfDrive && km <= 400) recKey = 'drive';
+    else if (km >= 900 && options.some(function (o) { return o.key === 'plane'; })) recKey = 'plane';
+    else recKey = 'transit';
+    options.forEach(function (o) { o.recommended = o.key === recKey; });
+    return options;
+  }
+
+  function buildLegs(origin, stops, members, opts) {
+    opts = opts || {};
+    var selfDrive = members[0] && members[0].form.transport === '自驾';
+    var legs = [];
+    function push(a, b, isReturn) {
+      var km = dist(a, b);
+      var ta = D.transitFor(a.city), tb = D.transitFor(b.city);
+      var options = legOptions(a, b, km, legs.length, selfDrive, !!opts.localMode, ta, tb);
+      legs.push({
+        index: legs.length + 1, from: a.name, to: b.name,
+        fromCity: a.city, toCity: b.city, km: km, kmText: fmtKm(km),
+        sameCity: a.city === b.city, isReturn: !!isReturn, local: !!opts.localMode,
+        options: options,
+        recommended: options.filter(function (o) { return o.recommended; })[0] || options[0]
+      });
+    }
+    if (opts.localMode && opts.loop && opts.dayGroups && opts.dayGroups.length > 1) {
+      // 多天同城：每天各成一个「起点出发 → 回起点」的小环
+      opts.dayGroups.forEach(function (d) {
+        var prev = origin;
+        d.stops.forEach(function (s) { push(prev, s, false); prev = s; });
+        if (d.stops.length) push(prev, origin, true);
+      });
+    } else {
+      var prev = origin;
+      stops.forEach(function (s) { push(prev, s, false); prev = s; });
+      if (opts.loop && stops.length) push(prev, origin, true);
+    }
+    return legs;
+  }
+
+  // 给每个站点补上建议到达 / 离开时刻，并检查饭点
+  function hhmm(min) {
+    min = Math.max(0, Math.round(min));
+    var h = Math.floor(min / 60) % 24, m = min % 60;
+    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
+  }
+  function attachSchedule(dayGroups, legs, loop) {
+    var li = 0;
+    dayGroups.forEach(function (d, di) {
+      var clock = 9 * 60;
+      d.startAt = hhmm(clock);
+      d.stops.forEach(function (s) {
+        var leg = legs[li++];
+        clock += leg ? (leg.recommended.minutes || 10) : 10;
+        s.arrive = hhmm(clock);
+        clock += (s.stay || 2) * 60;
+        s.leave = hhmm(clock);
+        s.mealHint = (s.slot === 'noon' && clock >= 11 * 60) ? '正好赶上午饭' :
+          (s.slot === 'evening' && clock >= 17 * 60) ? '适合放在傍晚或入夜' : '';
+      });
+      if (loop && d.stops.length) {
+        var ret = legs[li++];
+        clock += ret ? (ret.recommended.minutes || 10) : 10;
+        d.returnAt = hhmm(clock);
+      }
+      d.day = di + 1;
+    });
+  }
+
+  /* ---------- 站点周边玩法 ---------- */
+  function attachActivities(stops) {
+    stops.forEach(function (s, idx) {
+      var acts = D.activitiesForCity(s.city);
+      var rotated = acts.length ? acts.slice(idx % acts.length).concat(acts.slice(0, idx % acts.length)) : [];
+      var chosen = rotated.slice(0, 3);
+      chosen = chosen.concat(D.genericActivities(s).slice(0, chosen.length < 2 ? 2 : 1));
+      s.activities = chosen.slice(0, 4);
+    });
+  }
+  function buildCityGuides(origin, stops) {
+    var order = [], counts = {}, used = {};
+    stops.forEach(function (s) { used[s.name] = 1; });
+    [origin].concat(stops).forEach(function (s) {
+      if (!s.city) return;
+      if (order.indexOf(s.city) < 0) order.push(s.city);
+      counts[s.city] = (counts[s.city] || 0) + 1;
+    });
+    return order.map(function (city) {
+      return {
+        city: city,
+        isOrigin: city === origin.city && (counts[city] || 0) <= 1,
+        spots: D.SPOTS.filter(function (sp) { return sp.city === city && !used[sp.name] && sp.type !== '枢纽'; })
+          .sort(function (a, b) { return (b.real ? 1 : 0) - (a.real ? 1 : 0) || b.rating - a.rating; }).slice(0, 8),
+        activities: D.activitiesForCity(city).slice(0, 6),
+        stopCount: counts[city] || 0
+      };
+    }).filter(function (g) { return g.spots.length || g.activities.length; });
+  }
+
+  /* ---------- 顺路推荐 + 城市初访必去 ---------- */
+  function recommendations(origin, stops, members, excludeIds, opts) {
+    opts = opts || {};
+    var local = !!opts.localMode;
+    var used = {};
+    stops.forEach(function (s) { used[s.name] = 1; });
+    (excludeIds || []).forEach(function (n) { used[n] = 1; });
+    var interests = {};
+    members.forEach(function (m) {
+      (m.form.interests || []).forEach(function (it) {
+        (D.INTEREST_MAP[it] || []).forEach(function (t) { (interests[t] = interests[t] || []).push(m.name); });
+      });
+    });
+
+    function makeRec(sp, group, pos) {
+      pos = pos || bestInsertIndex(origin, stops, sp);
+      var from = pos.index === 0 ? origin.name : stops[Math.min(pos.index - 1, stops.length - 1)].name;
+      var to = pos.extension ? '终点之后' : (stops[pos.index] ? stops[pos.index].name : stops[stops.length - 1].name);
+      var match = interests[sp.type] || [];
+      var reason;
+      if (group === 'cityPick') {
+        reason = (local ? '第一次来 ' + sp.city + '，' : '你会在「' + sp.city + '」停留，') +
+          sp.name + ' 是当地高分' + (sp.type === '美食' ? '觅食地' : '去处') + '，很值得排进去';
+      } else {
+        reason = pos.extension
+          ? '离最后一站 ' + from + ' 仅 ' + fmtKm(pos.detour) + '，可顺手补一个点'
+          : (pos.detour < (local ? 0.6 : 15) ? '几乎不绕路，就在 ' + from + ' → ' + to + ' 沿线'
+            : '从 ' + from + ' 去 ' + to + ' 途中多绕 ' + fmtKm(pos.detour));
+      }
+      if (match.length) reason += '；正好合 ' + match.slice(0, 2).join('、') + ' 的口味';
+      return {
+        id: 'rec_' + sp.id, spotId: sp.id, name: sp.name, city: sp.city, type: sp.type,
+        ticket: sp.ticket, stay: sp.stay, rating: sp.rating, desc: sp.desc,
+        lat: sp.lat, lng: sp.lng, hotel: (D.CITIES[sp.city] || {}).hotel || 260,
+        detourKm: pos.detour, insertIndex: pos.index, extension: pos.extension,
+        extraHours: sp.stay, extraCost: sp.ticket + Math.round(sp.stay * 20) + (sp.spend || 0),
+        matchedNames: match, group: group, tag: group === 'cityPick' ? '初访必去' : '顺路',
+        firstTimer: group === 'cityPick', reason: reason,
+        slot: sp.slot || 'any', spend: sp.spend || 0,
+        accepted: false, dismissed: false
+      };
+    }
+
+    var byBucket = {};
+    D.SPOTS.forEach(function (sp) {
+      if (used[sp.name]) return;
+      if (local && sp.city !== opts.city) return;
+      if (sp.type === '枢纽') return;
+      var pos = bestInsertIndex(origin, stops, sp);
+      // 跨城时出发地本地景点不算顺路；同城时整座城市都是目的地，不排除
+      if (!local && pos.index === 0 && !pos.extension && dist(origin, sp) < 60) return;
+      var seg = 0;
+      if (!pos.extension && stops.length) {
+        var a = pos.index === 0 ? origin : stops[pos.index - 1], b = stops[pos.index];
+        seg = dist(a, b);
+      }
+      var limit = local ? 3 : Math.max(28, Math.min(320, seg * 0.35));
+      if (pos.detour > limit) return;
+      var match = interests[sp.type] || [];
+      var score = (local ? pos.detour * 12 : pos.detour) - sp.rating * 7 -
+        (match.length ? 10 : 0) - ((D.CITIES[sp.city] || {}).heat || 3) * 2;
+      // 同城按站点去重（否则整城只出 1 个），跨城按城市去重
+      var bucket = local ? sp.name : sp.city;
+      if (!byBucket[bucket] || score < byBucket[bucket].score) byBucket[bucket] = { sp: sp, pos: pos, score: score };
+    });
+    var onRoute = Object.keys(byBucket).map(function (k) { return byBucket[k]; })
+      .sort(function (a, b) { return a.score - b.score; }).slice(0, local ? 8 : 6)
+      .map(function (o) { used[o.sp.name] = 1; return makeRec(o.sp, 'onRoute', o.pos); });
+
+    // 城市初访清单：同城给本城的高分地点，跨城给途经城市
+    var cityOrder = [];
+    if (local) {
+      cityOrder.push(opts.city || origin.city);
+    } else {
+      [origin].concat(stops).forEach(function (s) {
+        if (s.city && s.city !== origin.city && cityOrder.indexOf(s.city) < 0) cityOrder.push(s.city);
+      });
+    }
+    var cityPicks = [];
+    cityOrder.slice(0, 6).forEach(function (city) {
+      D.SPOTS.filter(function (sp) { return sp.city === city && !used[sp.name] && sp.type !== '枢纽'; })
+        .sort(function (a, b) { return (b.rating - a.rating) || (a.ticket - b.ticket); })
+        .slice(0, local ? 9 : 5)
+        .forEach(function (sp) { used[sp.name] = 1; cityPicks.push(makeRec(sp, 'cityPick')); });
+    });
+    return onRoute.concat(cityPicks).slice(0, 24);
+  }
+
+  /* ---------- 版本差异 ---------- */
+  function diffPlans(prev, next, room) {
+    if (!prev) return { initial: true, summary: '首个方案，基于 ' + next.memberNames.length + ' 位成员的偏好生成' };
+    var nameOf = function (id) {
+      var m = (room.members || []).filter(function (x) { return x.id === id; })[0];
+      return m ? m.name : '成员';
+    };
+    var newMembers = next.memberSnapshot.filter(function (id) { return prev.memberSnapshot.indexOf(id) < 0; }).map(nameOf);
+    var pn = {}, nn = {};
+    prev.stops.forEach(function (s) { pn[s.name] = 1; });
+    next.stops.forEach(function (s) { nn[s.name] = 1; });
+    var added = next.stops.filter(function (s) { return !pn[s.name]; }).map(function (s) { return s.name; });
+    var removed = prev.stops.filter(function (s) { return !nn[s.name]; }).map(function (s) { return s.name; });
+    var common = next.stops.filter(function (s) { return pn[s.name]; }).map(function (s) { return s.name; });
+    var commonPrev = prev.stops.filter(function (s) { return nn[s.name]; }).map(function (s) { return s.name; });
+    var reordered = 0;
+    common.forEach(function (n, i) { if (commonPrev[i] !== n) reordered++; });
+    return {
+      initial: false, newMembers: newMembers,
+      addedStops: added, removedStops: removed, reordered: reordered,
+      costDelta: next.cost.perPerson - prev.cost.perPerson,
+      kmDelta: next.cost.km - prev.cost.km,
+      dayDelta: next.days.length - prev.days.length,
+      acceptedDelta: (next.acceptedSpots || []).length - (prev.acceptedSpots || []).length,
+      summary: ''
+    };
+  }
+
+  /* ---------- 方案生成 ---------- */
+  function buildPlan(roomLike, opts) {
+    opts = opts || {};
+    var base = buildBase(roomLike);
+    if (!base) return { ok: false, error: '还没有人提交偏好，先填写至少一位成员的信息' };
+    var prev = roomLike.plans && roomLike.plans.length ? roomLike.plans[roomLike.plans.length - 1] : null;
+    var inherited = prev ? (prev.acceptedSpots || []).slice() : [];
+    var newly = [];
+    if (opts.acceptedIds && opts.acceptedIds.length) {
+      var pool = [];
+      (roomLike.plans || []).forEach(function (p) {
+        (p.recommendations || []).forEach(function (r) { pool.push(r); });
+      });
+      opts.acceptedIds.forEach(function (rid) {
+        var hit = pool.filter(function (r) { return r.id === rid; })[0];
+        if (!hit) return;
+        if (inherited.concat(newly).some(function (s) { return s.name === hit.name; })) return;
+        newly.push({
+          id: 'st_rec_' + hit.spotId, name: hit.name, city: hit.city, lat: hit.lat, lng: hit.lng,
+          type: hit.type, ticket: hit.ticket, stay: hit.stay, rating: hit.rating, desc: hit.desc,
+          source: 'recommend', ownerIds: [], custom: false, hotel: hit.hotel,
+          slot: hit.slot || 'any', spend: hit.spend || 0
+        });
+      });
+    }
+    var acceptedSpots = inherited.concat(newly);
+    var excluded = {};
+    acceptedSpots.forEach(function (s) { excluded[s.name] = 1; });
+    // 统一排序：同城走环线（含时段软约束），跨城走单向串联
+    var loop = base.returnToStart;
+    var allStops = base.rawStops.slice();
+    acceptedSpots.forEach(function (s) {
+      if (!allStops.some(function (x) { return x.name === s.name; })) allStops.push(s);
+    });
+    var stops = orderStops(base.origin, allStops, {
+      localMode: base.localMode, loop: loop, slotWeight: base.localMode ? 3 : 0
+    });
+    var maxDays = Math.max.apply(null, base.members.map(function (m) { return num(m.form.days, 4); }));
+    var pace = base.members[0].form.pace || '宽松';
+    var needDays = Math.max(1, Math.ceil(stops.length / (base.localMode ? 4 : 3)));
+    // 同城按停留总时长兜底：一天塞不下就自动拆天，每天各自成环
+    var totalStay = stops.reduce(function (a, s) { return a + (s.stay || 2); }, 0);
+    var timeDays = Math.max(1, Math.ceil(totalStay / (pace === '紧凑' ? 11 : 9)));
+    var days = Math.min(14, Math.max(Math.round(maxDays), needDays, base.localMode ? timeDays : 1));
+    var dayReason = days > Math.round(maxDays)
+      ? '按 ' + stops.length + ' 个点的停留时长，自动排成 ' + days + ' 天，每天从起点出发并回到起点'
+      : '';
+    var dayGroups = splitDays(stops, days, pace);
+    var legs = buildLegs(base.origin, stops, base.members, {
+      localMode: base.localMode, loop: loop, dayGroups: dayGroups
+    });
+    var cost = computeCost(base.origin, stops, days, base.members, pace, {
+      localMode: base.localMode, loop: loop, legs: legs
+    });
+    var recs = recommendations(base.origin, stops, base.members, Object.keys(excluded), {
+      localMode: base.localMode, city: base.city, loop: loop
+    });
+    attachActivities(stops);
+    attachSchedule(dayGroups, legs, loop);
+    var guides = buildCityGuides(base.origin, stops);
+    var travelMinutes = legs.reduce(function (a, l) { return a + (l.recommended.minutes || 0); }, 0);
+    var version = (roomLike.plans ? roomLike.plans.length : 0) + 1;
+    var plan = {
+      version: version, createdAt: Date.now(), createdBy: opts.by || '我',
+      reason: opts.reason || (version === 1 ? '首次生成' : '方案更新'),
+      memberSnapshot: base.members.map(function (m) { return m.id; }),
+      memberNames: base.members.map(function (m) { return m.name; }),
+      origin: base.origin, otherOrigins: base.otherOrigins,
+      stops: stops, days: dayGroups, cost: cost, legs: legs, cityGuides: guides,
+      travelMinutes: travelMinutes,
+      tripType: base.tripType, localMode: base.localMode,
+      returnToStart: loop, city: base.city, dayReason: dayReason,
+      acceptedSpots: acceptedSpots, recommendations: recs,
+      dismissed: opts.dismissed || false, pace: pace, mode: cost.mode
+    };
+    plan.diff = diffPlans(prev, plan, roomLike);
+    return { ok: true, plan: plan };
+  }
+
+  function generateRoomPlan(code, opts) {
+    var room = getRoom(code);
+    if (!room) return { ok: false, error: '房间不存在' };
+    opts = opts || {};
+    if (!opts.by) { var me = memberByMe(room); opts.by = me ? me.name : '成员'; }
+    var r = buildPlan(room, opts);
+    if (!r.ok) return r;
+    room.plans.push(r.plan);
+    room.currentVersion = r.plan.version;
+    room.lastPlanAt = Date.now();
+    save();
+    return r;
+  }
+  function generateSoloPlan(form, opts) {
+    opts = opts || {};
+    var f = normalizeForm(form);
+    var local = f.tripType === '同城打卡';
+    if (!f.origin) return { ok: false, error: local ? '请填写本次游玩的起点' : '请填写出发地' };
+    if (!f.destination) return { ok: false, error: local ? '请填写要玩的城市' : '请填写目的地' };
+    if (local && !f.wishes.length) return { ok: false, error: '同城打卡请至少填一个想去的地方' };
+    var fake = {
+      members: [{ id: 'solo', name: f.name || '我', submittedAt: 1, form: f }],
+      plans: store.solo.plans, currentVersion: store.solo.plans.length
+    };
+    opts.by = opts.by || '我';
+    var r = buildPlan(fake, opts);
+    if (!r.ok) return r;
+    store.solo.form = f;
+    store.solo.plans.push(r.plan);
+    save();
+    return r;
+  }
+  function setDismissed(target, version) {
+    var plans = target === 'solo' ? store.solo.plans : (getRoom(target) || {}).plans;
+    if (!plans) return;
+    var p = plans.filter(function (x) { return x.version === version; })[0];
+    if (p) { p.dismissed = true; p.recommendations.forEach(function (r) { r.dismissed = true; }); save(); }
+  }
+  function needsUpdate(room) {
+    if (!room.plans.length) return false;
+    var last = room.plans[room.plans.length - 1];
+    var submitted = room.members.filter(function (m) { return m.submittedAt; }).map(function (m) { return m.id; });
+    return submitted.some(function (id) { return last.memberSnapshot.indexOf(id) < 0; }) ||
+      room.members.some(function (m) { return m.submittedAt && last.createdAt && m.submittedAt > last.createdAt; });
+  }
+  function resetSolo() { store.solo = { form: null, plans: [] }; save(); }
+
+  global.TX = {
+    store: function () { return store; },
+    save: save, reload: reload, onSync: onSync, clone: clone, uid: uid, num: num,
+    dist: dist, fmtKm: fmtKm, normalizeForm: normalizeForm, emptyForm: emptyForm,
+    myId: myId, forceNewIdentity: forceNewIdentity, memberByMe: memberByMe,
+    createRoom: createRoom, getRoom: getRoom, joinRoom: joinRoom, ensureJoin: ensureJoin,
+    updateMemberName: updateMemberName, submitForm: submitForm, deleteRoom: deleteRoom,
+    allRooms: allRooms, exportRoom: exportRoom, importRoom: importRoom,
+    generateRoomPlan: generateRoomPlan, generateSoloPlan: generateSoloPlan,
+    setDismissed: setDismissed, needsUpdate: needsUpdate, resetSolo: resetSolo,
+    buildPlan: buildPlan
+  };
+})(window);
