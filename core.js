@@ -582,6 +582,7 @@
       kind: v.kind || '体验', title: v.name || v.title, note: v.note || '',
       time: v.time || '1h', cost: v.cost || 0,
       distanceKm: v.distanceKm == null ? null : v.distanceKm,
+      rating: v.rating || 0,
       source: source || v.source || 'builtin'
     };
   }

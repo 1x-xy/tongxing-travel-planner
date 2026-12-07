@@ -85,7 +85,7 @@ function registerIPC() {
   ipcMain.handle('amap:test', async () => amap.test(database));
   ipcMain.handle('amap:around', async (_e, p) => {
     try {
-      return { ok: true, pois: await amap.around(p.lat, p.lng, p.city, p.keywords, p.radius, database) };
+      return { ok: true, pois: await amap.around(p.lat, p.lng, p.city, p.keywords, p.radius, database, p.types) };
     } catch (e) { return { ok: false, error: e.message, pois: [] }; }
   });
   ipcMain.handle('amap:geocode', async (_e, p) => {
@@ -109,7 +109,22 @@ function registerIPC() {
   });
 }
 
+// 单实例：避免两个进程同时写同一个 SQLite，也避免 Chromium 重写用户数据目录导致
+// safeStorage（DPAPI）已加密的密钥无法解密
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+}
+
 app.whenReady().then(async () => {
+  if (!gotLock) return;
   database = new LocalDatabase();
   const file = await database.open();
   console.log('SQLite database:', file);

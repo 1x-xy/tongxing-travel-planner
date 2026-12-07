@@ -793,12 +793,15 @@
               var total = amapActs.length + builtinActs.length;
               function actRow(a) {
                 var live = a.source === 'amap';
+                // 高德收录的店铺没有「游玩时长/人均」这类内置估算，展示评分更实在
+                var meta = live
+                  ? (a.rating ? '★' + Number(a.rating).toFixed(1) + ' · 高德' : '高德实收录')
+                  : esc(a.time) + ' · ' + (a.cost ? money(a.cost) + '/人' : '免费');
                 return '<div class="act-item' + (live ? ' live' : '') + '"><span class="act-kind">' + esc(a.kind) + '</span>' +
                   '<div style="flex:1;min-width:0"><b>' + esc(a.title) + '</b>' +
                   (a.distanceKm != null ? '<span class="act-dist">' + (a.distanceKm < 1 ? Math.round(a.distanceKm * 1000) + ' m' : a.distanceKm + ' km') + '</span>' : '') +
                   '<div class="tiny muted">' + esc(a.note) + '</div></div>' +
-                  '<span class="act-meta">' + esc(a.time) + ' · ' + (a.cost ? money(a.cost) + '/人' : '免费') +
-                  (live ? ' · 高德' : '') + '</span></div>';
+                  '<span class="act-meta">' + meta + '</span></div>';
               }
               return '<details class="stop-act"><summary>🍜 这站附近能吃什么、逛什么（' + total + '）</summary>' +
                 '<div class="act-list">' + amapActs.map(actRow).join('') + builtinActs.map(actRow).join('') + '</div>' +
@@ -1182,6 +1185,52 @@
   }
 
   // 生成方案后，若配置了高德 Key，异步给每个站点补充附近真实 POI
+  /* 按站点类型挑「这一站附近该吃什么、逛什么」：
+     - 本身是美食站（小吃街）→ 补景点/商场/休闲，别再堆餐馆
+     - 其他站点（人文/自然/拍照/亲子/夜景/休闲/小众）→ 补餐馆、咖啡、小店
+     同时去掉景点自己的子景点（如「武侯祠-宋代石刻长廊」），
+     并按类别限流，避免四个推荐全是火锅店。 */
+  function nearbyTypesFor(stop) {
+    return stop && stop.type === '美食'
+      ? '060000|080000|110000'
+      : '050000|060000|080000';
+  }
+
+  // 高德「购物/休闲」大类里混着五金店、代步车、视力康复这类跟游玩无关的门店，直接剔掉
+  var NEARBY_NOISE = /五金|代步车|轮椅|视力|康复|健身|药房|药店|诊所|口腔|牙科|门诊|医院|维修|汽修|轮胎|建材|灯饰|窗帘|布艺|家政|月嫂|搬家|营业厅|银行|ATM|保险|中介|地产|学校|培训|教育|宠物|打印|图文|快递|驿站|菜鸟|停车|充电桩/;
+
+  function pickNearby(list, stop) {
+    var isFood = stop && stop.type === '美食';
+    var order = isFood
+      ? { '逛': 0, '打卡': 1, '歇脚': 2, '吃': 3 }
+      : { '吃': 0, '歇脚': 1, '逛': 2, '打卡': 3 };
+    var sorted = (list || []).filter(function (p) {
+      if (!p || !p.name) return false;
+      if (NEARBY_NOISE.test(p.name)) return false;
+      if (p.kind === '打卡' && String(p.name).indexOf(stop.name) >= 0) return false;
+      if (stop.name && p.name === stop.name) return false;
+      return true;
+    }).sort(function (a, b) {
+      // 高德有评分说明是被人真去过的店；五金店、代步车这类没评分，自然排到后面
+      var ra = a.rating > 0 ? 1 : 0;
+      var rb = b.rating > 0 ? 1 : 0;
+      if (ra !== rb) return rb - ra;
+      if (ra && rb && Math.abs(a.rating - b.rating) >= 0.3) return b.rating - a.rating;
+      var ka = order[a.kind] == null ? 9 : order[a.kind];
+      var kb = order[b.kind] == null ? 9 : order[b.kind];
+      if (ka !== kb) return ka - kb;
+      return (a.distanceKm || 0) - (b.distanceKm || 0);
+    });
+    var counts = {}, out = [];
+    for (var i = 0; i < sorted.length && out.length < 4; i++) {
+      var k = sorted[i].kind || '体验';
+      if ((counts[k] || 0) >= 2) continue;
+      counts[k] = (counts[k] || 0) + 1;
+      out.push(sorted[i]);
+    }
+    return out;
+  }
+
   async function enrichNearbyWithAmap(plan, target) {
     if (!plan || !window.txDesktop || !window.txDesktop.amapAround || !window.txDesktop.amapStatus) return;
     var st;
@@ -1190,33 +1239,38 @@
     // 个人认证开发者「周边搜索」约 100 次/日：单次方案最多补 12 个站点，同坐标结果走内存缓存
     var MAX_CALLS = 12;
     var cache = state.amap.cache || (state.amap.cache = {});
-    var changed = false, calls = 0, quotaHit = '';
+    var changed = false, calls = 0, quotaHit = '', qpsHit = '';
     for (var i = 0; i < (plan.stops || []).length; i++) {
       var s = plan.stops[i];
       if (!s.lat || !s.lng || s.type === '枢纽') continue;
-      var ck = s.lat.toFixed(3) + ',' + s.lng.toFixed(3) + '@2000';
+      var ck = s.lat.toFixed(3) + ',' + s.lng.toFixed(3) + '@' + nearbyTypesFor(s);
       var pois;
       if (cache[ck]) {
-        pois = cache[ck];
+        pois = pickNearby(cache[ck], s);
       } else {
         if (calls >= MAX_CALLS) break;
         var r;
         try {
           r = await window.txDesktop.amapAround({
             lat: s.lat, lng: s.lng, city: s.city,
-            keywords: '美食|咖啡|小吃|商店|景点',
-            radius: 2000
+            radius: 2000,
+            types: nearbyTypesFor(s)
           });
         } catch (e) {
-          var msg = String(e && e.message || e);
-          if (/LIMIT|配额|限流|QPS/i.test(msg)) { quotaHit = msg; break; }
-          continue;
+          r = { ok: false, error: String(e && e.message || e) };
         }
         calls++;
-        if (!r || !r.ok || !r.pois || !r.pois.length) continue;
-        // 跳过与站点同名，按距离排序
-        pois = r.pois.filter(function (p) { return p.name !== s.name && p.distanceKm <= 2; }).slice(0, 4);
-        cache[ck] = pois;
+        if (!r || !r.ok) {
+          // 主进程已对 QPS 限流做过退避重试；这里只区分「当日额度用完」和「瞬时太频繁」
+          var msg = String((r && r.error) || '');
+          if (/当日|额度|DAILY_QUERY/i.test(msg)) { quotaHit = msg; break; }
+          if (/QPS|频繁/.test(msg)) { qpsHit = msg; }
+          continue;
+        }
+        if (!r.pois || !r.pois.length) continue;
+        var inRange = r.pois.filter(function (p) { return p.distanceKm <= 2; });
+        cache[ck] = inRange;
+        pois = pickNearby(inRange, s);
       }
       if (!pois || !pois.length) continue;
       if (TX.applyAmapNearby(plan, s.name, pois)) changed = true;
@@ -1230,6 +1284,8 @@
         : '已用高德补充各站点附近的真实店铺');
     } else if (quotaHit) {
       toast('高德当日搜索额度已用完，本次使用内置数据', true);
+    } else if (qpsHit) {
+      toast('高德请求太频繁，先用内置数据顶上，稍后可再补全', true);
     }
   }
 

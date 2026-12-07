@@ -15,6 +15,9 @@ function hasKey(database) {
 }
 
 function friendly(status, body) {
+  const info = body && String(body.infocode || '');
+  if (/CUQPS/i.test(info)) return '高德请求过于频繁（QPS 限流），请稍后再试';
+  if (/DAILY_QUERY_OVER_LIMIT|USER_DAILY/i.test(info)) return '高德当日搜索额度已用完，明天会自动恢复';
   if (status === 403 || (body && ['10001', '10002', '10003'].indexOf(String(body.infocode)) >= 0)) {
     return '高德 Key 无效、被限流或未开通对应服务，请检查设置';
   }
@@ -22,7 +25,40 @@ function friendly(status, body) {
   return body && body.info ? String(body.info).slice(0, 120) : '高德请求失败（HTTP ' + status + '）';
 }
 
+/* 个人开发者账号的 Web 服务接口有 QPS 上限（搜索类常见 3 次/秒）。
+   这里做一个最小间隔的串行闸门，并给 QPS 报错留一次指数退避重试，
+   避免一次方案里连发十几个周边搜索被中途掐断。 */
+const MIN_GAP_MS = 320;
+let gate = Promise.resolve();
+let lastAt = 0;
+
+function throttled(task) {
+  const run = gate.then(async () => {
+    const wait = MIN_GAP_MS - (Date.now() - lastAt);
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastAt = Date.now();
+    return task();
+  });
+  gate = run.catch(() => {});
+  return run;
+}
+
 async function request(pathname, params, database) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await throttled(() => send(pathname, params, database));
+    } catch (e) {
+      const retryable = /QPS|频繁/.test(String(e && e.message || ''));
+      if (retryable && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+        continue;
+      }
+      throw e;
+    }
+  }
+}
+
+async function send(pathname, params, database) {
   const key = keyOf(database);
   if (!key) throw Object.assign(new Error('尚未配置高德 Key'), { code: 'NO_KEY' });
   const url = new URL(HOST + pathname);
@@ -57,10 +93,10 @@ function normalizePOI(p) {
     id: 'amap_' + String(p.id || ''),
     name: p.name,
     city: p.cityname || (Array.isArray(p.adname) ? p.adname[0] : p.adname) || '',
-    kind: guessKind(p.typename || ''),
+    kind: guessKind(p.type || p.typename || ''),
     note: [p.address, (p.businessarea || '')].filter(Boolean).join(' · ') || '高德收录的地点',
     lat: Number(loc[1]), lng: Number(loc[0]),
-    distanceKm: p.distance !== undefined ? +(Number(p.distance) / 1000).toFixed(1) : 0,
+    distanceKm: p.distance !== undefined ? +(Number(p.distance) / 1000).toFixed(2) : 0,
     cost: 0, time: '1h', slot: 'any',
     rating: p.biz_ext && p.biz_ext.rating ? Number(p.biz_ext.rating) : 0,
     source: 'amap'
@@ -76,17 +112,27 @@ function guessKind(typename) {
   return '体验';
 }
 
-async function around(lat, lng, city, keywords, radius, database) {
-  const body = await request('/place/around', {
+/* 高德的 keywords 不支持「美食|咖啡」这种竖线或语法，它只会当成一整串去模糊匹配，
+   结果容易召回住宅院落一类无关 POI。按官方 POI 分类编码过滤才准：
+   050000 餐饮服务 / 060000 购物服务 / 080000 体育休闲 / 110000 风景名胜。 */
+const NEARBY_TYPES = '050000|060000|080000|110000';
+
+async function around(lat, lng, city, keywords, radius, database, types) {
+  const params = {
     location: lng + ',' + lat,
-    keywords: keywords || '美食|咖啡|小店|景点',
+    types: types || NEARBY_TYPES,
     radius: radius || 2000,
     sortrule: 'distance',
     offset: 20,
     page: 1,
-    extensions: 'base'
-  }, database);
-  return (body.pois || []).map(normalizePOI).filter((p) => p.name && p.lat && p.lng);
+    extensions: 'all'
+  };
+  // 只有在调用方给了单一关键词（不带竖线）时才叠加关键词过滤
+  if (keywords && String(keywords).indexOf('|') < 0) params.keywords = keywords;
+  const body = await request('/place/around', params, database);
+  return (body.pois || [])
+    .map(normalizePOI)
+    .filter((p) => p.name && p.lat && p.lng && p.kind !== '体验');
 }
 
 async function geocode(keyword, city, database) {
@@ -118,4 +164,4 @@ async function test(database) {
   return { ok: true, sample: (body.pois || [])[0] && body.pois[0].name };
 }
 
-module.exports = { hasKey, keyOf, around, geocode, direction, test, normalizePOI, guessKind };
+module.exports = { hasKey, keyOf, around, geocode, direction, test, normalizePOI, guessKind, NEARBY_TYPES };

@@ -159,7 +159,10 @@ class LocalDatabase {
     if (value.startsWith('enc:')) {
       if (!safeStorage || !safeStorage.isEncryptionAvailable()) return '';
       try { return safeStorage.decryptString(Buffer.from(value.slice(4), 'base64')); }
-      catch (e) { return ''; }
+      catch (e) {
+        console.error('设置项解密失败（密钥随系统账户/用户数据目录绑定，迁移或覆盖后需重新填写）：', e.message);
+        return '';
+      }
     }
     return value.startsWith('plain:') ? value.slice(6) : value;
   }
