@@ -8,6 +8,13 @@ const { callAI, testAI } = require('./ai');
 let database = null;
 let mainWindow = null;
 
+// 禁用硬件加速，避免无独立显卡或远程桌面环境下 GPU 进程崩溃
+app.disableHardwareAcceleration();
+app.commandLine.appendSwitch('disable-gpu');
+app.commandLine.appendSwitch('disable-gpu-compositing');
+app.commandLine.appendSwitch('disable-software-rasterizer');
+app.commandLine.appendSwitch('no-sandbox');
+
 function createWindow(extraQuery = '') {
   const win = new BrowserWindow({
     width: 1440,

@@ -14,6 +14,7 @@
   "build": {
     "appId": "com.tongxing.travelplanner",
     "productName": "同行旅行路线规划",
+    "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "dist"
     },
@@ -30,6 +31,7 @@
       "assets/**/*"
     ],
     "win": {
+      "signAndEditExecutable": false,
       "target": [
         {
           "target": "nsis",
