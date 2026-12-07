@@ -14,7 +14,7 @@
     map: null, mapLoading: false, mapFailed: false, mapDone: false,
     budget: { totalBudget: 12000, people: 2, days: 5, originCity: '', cities: ['成都', '杭州', '西安'], interests: [] },
     budgetResult: null,
-    amap: { keySet: false, key: '', status: 'idle', msg: '' }
+    amap: { keySet: false, key: '', status: 'idle', msg: '', cache: {}, calls: 0 }
   };
 
   /* ---------- 工具 ---------- */
@@ -1140,12 +1140,14 @@
       '<div class="form-row"><label class="field-label">高德 Web 服务 Key</label>' +
       '<input class="input" id="amap-key" type="password" value="' + esc(s.key || '') + '" placeholder="在此粘贴 Key" autocomplete="off"></div>' +
       '<div class="amap-help">' +
-      '<b>怎么申请（免费）</b>' +
-      '<div>1. 打开高德开放平台 console.amap.com，注册并登录。</div>' +
-      '<div>2. 进入「应用管理 → 我的应用 → 创建新应用」，再「添加 Key」。</div>' +
-      '<div>3. 服务平台选「Web 服务」（不是 Web 端 JS），提交后复制 Key 粘到上面。</div>' +
-      '<div>4. 个人开发者有每日免费调用额度，够日常规划使用。</div>' +
+      '<b>怎么申请（免费，约 5 分钟）</b>' +
+      '<div>1. 打开 lbs.amap.com，右上角注册/登录，进「控制台」。</div>' +
+      '<div>2. 左侧「账号中心 → 账号认证 → 个人开发者认证」，用支付宝刷脸完成实名。</div>' +
+      '<div>3. 左侧「应用管理 → 我的应用 → 创建新应用」（名称随意，类型选「出行」或「其他」）。</div>' +
+      '<div>4. 在该应用右侧点「添加 Key」，<b>服务平台必须选「Web 服务」</b>（选成「Web 端(JS API)」会报 INVALID_USER_KEY）。</div>' +
+      '<div>5. 复制生成的 32 位 Key 粘到上面，点「测试连接」再「保存设置」。</div>' +
       '</div>' +
+      '<div class="hint">额度提醒：个人认证开发者的「周边/关键字搜索」约 100 次/日，一个 10 站方案约消耗 10 次，正常试用够用；用完当天会提示限流，第二天重置。地理编码、路径规划类额度高得多（约 5000 次/日）。想要更高搜索额度需企业认证或购买流量包。</div>' +
       '<div class="hint">不填 Key 也能完整使用：应用内置了 110 个带坐标的真实店铺，离线照样给每个站点推荐不同的附近玩法。填了 Key 只是更全更实时。</div>' +
       '<div class="m-actions">' +
       '<button class="btn btn-ghost" data-action="close-modal">取消</button>' +
@@ -1185,28 +1187,49 @@
     var st;
     try { st = await window.txDesktop.amapStatus(); } catch (e) { return; }
     if (!st || !st.keySet) return;
-    var changed = false;
+    // 个人认证开发者「周边搜索」约 100 次/日：单次方案最多补 12 个站点，同坐标结果走内存缓存
+    var MAX_CALLS = 12;
+    var cache = state.amap.cache || (state.amap.cache = {});
+    var changed = false, calls = 0, quotaHit = '';
     for (var i = 0; i < (plan.stops || []).length; i++) {
       var s = plan.stops[i];
       if (!s.lat || !s.lng || s.type === '枢纽') continue;
-      var r;
-      try {
-        r = await window.txDesktop.amapAround({
-          lat: s.lat, lng: s.lng, city: s.city,
-          keywords: '美食|咖啡|小吃|商店|景点',
-          radius: 2000
-        });
-      } catch (e) { continue; }
-      if (!r || !r.ok || !r.pois || !r.pois.length) continue;
-      // 跳过与站点同名，按距离排序
-      var pois = r.pois.filter(function (p) { return p.name !== s.name && p.distanceKm <= 2; }).slice(0, 4);
-      if (!pois.length) continue;
+      var ck = s.lat.toFixed(3) + ',' + s.lng.toFixed(3) + '@2000';
+      var pois;
+      if (cache[ck]) {
+        pois = cache[ck];
+      } else {
+        if (calls >= MAX_CALLS) break;
+        var r;
+        try {
+          r = await window.txDesktop.amapAround({
+            lat: s.lat, lng: s.lng, city: s.city,
+            keywords: '美食|咖啡|小吃|商店|景点',
+            radius: 2000
+          });
+        } catch (e) {
+          var msg = String(e && e.message || e);
+          if (/LIMIT|配额|限流|QPS/i.test(msg)) { quotaHit = msg; break; }
+          continue;
+        }
+        calls++;
+        if (!r || !r.ok || !r.pois || !r.pois.length) continue;
+        // 跳过与站点同名，按距离排序
+        pois = r.pois.filter(function (p) { return p.name !== s.name && p.distanceKm <= 2; }).slice(0, 4);
+        cache[ck] = pois;
+      }
+      if (!pois || !pois.length) continue;
       if (TX.applyAmapNearby(plan, s.name, pois)) changed = true;
     }
+    state.amap.calls = (state.amap.calls || 0) + calls;
     if (changed) {
       TX.save();
       render();
-      toast('已用高德补充各站点附近的真实店铺');
+      toast(quotaHit
+        ? '高德当日额度已用完，已用内置数据补足剩余站点'
+        : '已用高德补充各站点附近的真实店铺');
+    } else if (quotaHit) {
+      toast('高德当日搜索额度已用完，本次使用内置数据', true);
     }
   }
 
