@@ -28,6 +28,8 @@
       "preload.js",
       "db.js",
       "ai.js",
+      "amap.js",
+      "amap-default.js",
       "assets/**/*"
     ],
     "win": {

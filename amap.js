@@ -6,8 +6,22 @@
 
 const HOST = 'https://restapi.amap.com/v3';
 
+/* 优先级：界面上填的 Key（存本机 SQLite） > 环境变量 AMAP_KEY > 构建时内置的默认 Key。
+   内置 Key 由主进程在启动时通过 setBuiltinKey 注入，页面永远拿不到明文。 */
+let builtinKey = '';
+function setBuiltinKey(key) {
+  builtinKey = String(key || '').trim();
+}
+function builtinKeySet() {
+  return !!builtinKey;
+}
+
 function keyOf(database) {
-  return String(database.getSetting('amap.key') || '').trim();
+  const saved = String((database && database.getSetting('amap.key')) || '').trim();
+  if (saved) return saved;
+  const env = String(process.env.AMAP_KEY || '').trim();
+  if (env) return env;
+  return builtinKey;
 }
 
 function hasKey(database) {
@@ -164,4 +178,4 @@ async function test(database) {
   return { ok: true, sample: (body.pois || [])[0] && body.pois[0].name };
 }
 
-module.exports = { hasKey, keyOf, around, geocode, direction, test, normalizePOI, guessKind, NEARBY_TYPES };
+module.exports = { hasKey, keyOf, setBuiltinKey, builtinKeySet, around, geocode, direction, test, normalizePOI, guessKind, NEARBY_TYPES };

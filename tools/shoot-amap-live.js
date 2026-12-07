@@ -29,6 +29,8 @@ app.whenReady().then(async () => {
     db = new LocalDatabase();
     await db.open();
     key = db.getSetting('amap.key');
+    if (!key) { try { amap.setBuiltinKey(require(path.join(project, 'amap-default')).key); } catch (e) { /* 无内置 Key */ } }
+    if (!key) key = amap.keyOf({ getSetting: () => '' }); // 内置 Key / 环境变量兜底
   } catch (e) { console.log('db open failed', e.message); }
 
   ipcMain.on('db:getState', (event) => { event.returnValue = ''; });

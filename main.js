@@ -6,6 +6,13 @@ const { LocalDatabase } = require('./db');
 const { callAI, testAI } = require('./ai');
 const amap = require('./amap');
 
+// 内置 Key（可选）：没在设置里填、也没有环境变量时用它兜底
+try {
+  amap.setBuiltinKey(require('./amap-default').key);
+} catch (e) {
+  console.log('未提供内置高德 Key（可选）：', e.code || e.message);
+}
+
 let database = null;
 let mainWindow = null;
 
@@ -50,9 +57,12 @@ function defaultSettings() {
 }
 
 function amapSettings() {
+  const saved = database.getSetting('amap.key') || '';
   return {
     keySet: amap.hasKey(database),
-    key: database.getSetting('amap.key') || ''
+    // 只回传用户自己保存的 Key；内置 Key 不下发到页面
+    key: saved,
+    builtin: !saved && amap.builtinKeySet()
   };
 }
 

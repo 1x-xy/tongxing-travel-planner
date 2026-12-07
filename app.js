@@ -1138,8 +1138,10 @@
     catch (e) { toast('读取高德设置失败', true); return; }
     state.amap.keySet = !!s.keySet;
     state.amap.key = s.key || '';
+    state.amap.builtin = !!s.builtin;
     showModal('<h3>高德地图数据（可选）</h3>' +
       '<p class="m-sub">填入高德开放平台的「Web 服务 Key」后，每个站点会自动补充附近 1–2 公里的真实店铺、饭馆和小店。Key 由主进程加密保存在本机，不会发给任何同伴。</p>' +
+      (s.builtin ? '<div class="hint">当前正在使用应用内置的高德 Key，装完即开箱可用。想换成本人自己的 Key，填在下面保存即可覆盖；留空保存则继续用内置 Key。</div>' : '') +
       '<div class="form-row"><label class="field-label">高德 Web 服务 Key</label>' +
       '<input class="input" id="amap-key" type="password" value="' + esc(s.key || '') + '" placeholder="在此粘贴 Key" autocomplete="off"></div>' +
       '<div class="amap-help">' +

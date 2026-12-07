@@ -3,3 +3,10 @@ dist/
 *.log
 .DS_Store
 Thumbs.db
+
+# Electron / Chromium 运行期用户数据（截图脚本与调试会生成）
+.electron-user-data/
+screenshots/.electron-user-data/
+
+# 本地临时诊断脚本
+tools/_*.js

@@ -227,6 +227,17 @@ async function amapTests() {
   let threw = false;
   try { await amap.around(30.65, 104.06, '成都', '美食', 2000, fakeDb); } catch (e) { threw = e.code === 'NO_KEY'; }
   ok('未配置 Key 时明确抛错供降级', threw);
+
+  // 内置 Key：设置里没填时兜底；设置里填了则以设置为准
+  const savedEnv = process.env.AMAP_KEY;
+  delete process.env.AMAP_KEY;
+  amap.setBuiltinKey('builtin-test-key');
+  ok('内置 Key 可兜底', amap.hasKey(fakeDb) === true && amap.keyOf(fakeDb) === 'builtin-test-key');
+  ok('设置里的 Key 优先于内置 Key', amap.keyOf({ getSetting: () => 'user-key' }) === 'user-key');
+  ok('内置 Key 不下发页面', !/amap-default/.test(fs.readFileSync(path.join(root, 'app.js'), 'utf8')));
+  amap.setBuiltinKey('');
+  ok('清空内置 Key 后恢复未配置', amap.hasKey(fakeDb) === false);
+  if (savedEnv !== undefined) process.env.AMAP_KEY = savedEnv;
   ok('POI 类别映射合理', amap.guessKind('餐饮服务') === '吃' && amap.guessKind('购物中心') === '逛');
   const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
