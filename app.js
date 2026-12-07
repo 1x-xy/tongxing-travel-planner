@@ -11,7 +11,10 @@
     view: 'home', roomCode: null, drafts: {}, selected: {},
     activeTab: 'timeline', viewingVersion: null, recFilter: 'all', bulkWish: null,
     aiLoading: false, aiError: '', aiNotice: '',
-    map: null, mapLoading: false, mapFailed: false, mapDone: false
+    map: null, mapLoading: false, mapFailed: false, mapDone: false,
+    budget: { totalBudget: 12000, people: 2, days: 5, originCity: '', cities: ['成都', '杭州', '西安'], interests: [] },
+    budgetResult: null,
+    amap: { keySet: false, key: '', status: 'idle', msg: '' }
   };
 
   /* ---------- 工具 ---------- */
@@ -86,6 +89,142 @@
   function selKey(target, plan) { return target + ':' + plan.version; }
   function getSel(k) { return state.selected[k] || (state.selected[k] = {}); }
 
+  /* ---------- 模式 A：预算推荐目的地 ---------- */
+  function renderBudget() {
+    var b = state.budget;
+    var r = state.budgetResult;
+    var cityPills = D.CITY_NAMES.map(function (c) {
+      return '<button type="button" class="interest-pill ' + (b.cities.indexOf(c) >= 0 ? 'on' : '') +
+        '" data-action="budget-city" data-value="' + esc(c) + '">' + esc(c) + '</button>';
+    }).join('');
+    var interests = D.INTERESTS.map(function (it) {
+      return '<button type="button" class="interest-pill ' + (b.interests.indexOf(it) >= 0 ? 'on' : '') +
+        '" data-action="budget-interest" data-value="' + esc(it) + '">' + esc(it) + '</button>';
+    }).join('');
+    var resultHTML = '';
+    if (r) {
+      if (!r.ok) {
+        resultHTML = '<div class="card"><div class="rec-dismissed">' + esc(r.error) + '</div></div>';
+      } else {
+        var p = r.plan;
+        resultHTML = [
+          '<div class="card">',
+          '  <div class="section-title"><h3>按预算推荐的结果</h3><span class="sub">人均上限 ' + money(p.perPersonCap) + ' · ' + p.days + ' 天</span></div>',
+          '  <div class="rec-intro">' + esc(p.note) + ' 估算合计 ' + money(p.spent) +
+            (p.remaining ? '，还剩 ' + money(p.remaining) : '') + '。推荐按价值与预算匹配度排序。</div>',
+          '  <div class="budget-result-grid">' + p.cities.map(function (c, i) {
+            return '<div class="budget-city ' + (i === 0 ? 'primary' : '') + '">' +
+              '<div class="bc-rank">' + (i === 0 ? '首选' : '第 ' + (i + 1) + ' 站') + '</div>' +
+              '<h4>' + esc(c.city) + '</h4>' +
+              '<div class="bc-tags"><span class="chip gray">' + c.spotCount + ' 个可玩</span>' +
+              (c.interestHits ? '<span class="chip">' + c.interestHits + ' 处合口味</span>' : '') + '</div>' +
+              '<p>' + esc(c.reason) + '</p>' +
+              '<div class="bc-cost"><div><span>单人估算</span><b>' + money(c.estimate) + '</b></div>' +
+              '<div><span>住宿/天</span><b>' + money(c.hotel) + '</b></div>' +
+              (c.rail ? '<div><span>往返城际</span><b>' + money(c.rail) + '</b></div>' : '') + '</div>' +
+              '<div class="bc-highlights">亮点：' + esc(c.highlights.join('、')) + '</div></div>';
+          }).join('') + '</div>',
+          '  <div class="budget-result-actions">' +
+            '<button class="btn btn-primary" data-action="budget-apply">按这个结果生成完整路线</button>' +
+            '<button class="btn btn-ghost" data-action="budget-copy">复制推荐文本</button></div>',
+          '</div>',
+          (p.overBudgetCities && p.overBudgetCities.length || (p.alternatives && p.alternatives.length))
+            ? '<div class="card"><div class="section-title"><h3>没选的原因</h3></div><div class="rec-intro">' +
+              (p.overBudgetCities && p.overBudgetCities.length
+                ? '<div style="margin-bottom:8px"><b>超出人均上限</b>：' + p.overBudgetCities.map(function (c) {
+                  var pc = p.alternatives.concat(p.cities).filter(function (x) { return x.city === c; })[0];
+                  return esc(c) + (pc ? '（单人约 ' + money(pc.estimate) + '）' : '');
+                }).join('、') + '</div>' : '') +
+              (p.alternatives && p.alternatives.length
+                ? '<div><b>其他备选</b>：' + p.alternatives.map(function (c) {
+                  return esc(c.city) + '（单人约 ' + money(c.estimate) + (c.affordable ? '，预算内' : '，略超预算') + '）';
+                }).join(' · ') + '</div>' : '') +
+              '</div></div>'
+            : ''
+        ].join('');
+      }
+    }
+    app.innerHTML = [
+      '<div class="subnav"><button class="btn btn-ghost btn-sm" data-action="go-home">← 首页</button>' +
+      '<span class="subnav-title">还没想好去哪？按预算挑</span></div>',
+      '<section class="budget-hero">',
+      '  <h1>给我预算，我替你挑地方</h1>',
+      '  <p>填上总预算、人数和几个候选城市，算法按人均上限筛掉玩不起的地方，再从剩下的里挑出最值得去的组合，直接给你能出发的方案。</p>',
+      '</section>',
+      '<div class="budget-layout">',
+      '  <div class="card">',
+      '    <div class="section-title"><h3>你的条件</h3></div>',
+      '    <div class="form-grid">',
+      '      <div class="form-row"><label class="field-label">总预算（元）<span class="req">*</span></label>',
+      '        <input class="input" type="number" min="100" step="500" data-field="budget-total" value="' + b.totalBudget + '"></div>',
+      '      <div class="form-row"><label class="field-label">人数</label>',
+      '        <input class="input" type="number" min="1" max="20" data-field="budget-people" value="' + b.people + '"></div>',
+      '    </div>',
+      '    <div class="form-grid">',
+      '      <div class="form-row"><label class="field-label">计划天数</label>',
+      '        <input class="input" type="number" min="1" max="14" data-field="budget-days" value="' + b.days + '"></div>',
+      '      <div class="form-row"><label class="field-label">从哪出发 <span class="tiny muted" style="font-weight:400">（选填，城市名）</span></label>',
+      '        <input class="input" data-field="budget-origin" value="' + esc(b.originCity) + '" placeholder="如 上海" list="city-list"></div>',
+      '    </div>',
+      '    <div class="form-row"><label class="field-label">候选城市 <span class="tiny muted" style="font-weight:400">（点选，可多选）</span></label>',
+      '      <div class="interest-grid">' + cityPills + '</div></div>',
+      '    <div class="form-row"><label class="field-label">偏好 <span class="tiny muted" style="font-weight:400">（影响推荐排序）</span></label>',
+      '      <div class="interest-grid">' + interests + '</div></div>',
+      '    <button class="btn btn-primary" data-action="budget-recommend">按预算推荐 <span class="ic">→</span></button>',
+      '    <div class="hint">费用是规则估算：住宿按城市均价，城际按高铁单价，另含门票与餐饮。实际价格以购票平台为准。</div>',
+      '  </div>',
+      '  <div class="budget-results">' + (resultHTML || '<div class="empty-state"><div class="es-icon">🧭</div><h3>还没有推荐结果</h3><p>左边填好条件，点「按预算推荐」就能看到该去哪几座城市。</p></div>') + '</div>',
+      '</div>',
+      '<datalist id="city-list">' + D.CITY_NAMES.map(function (c) { return '<option value="' + esc(c) + '"></option>'; }).join('') + '</datalist>'
+    ].join('');
+  }
+  function collectBudgetForm() {
+    function val(field) { var el = document.querySelector('[data-field="' + field + '"]'); return el ? el.value : ''; }
+    state.budget.totalBudget = TX.num(val('budget-total'), 12000);
+    state.budget.people = TX.num(val('budget-people'), 2);
+    state.budget.days = TX.num(val('budget-days'), 5);
+    state.budget.originCity = String(val('budget-origin') || '').trim();
+  }
+  function doBudgetRecommend() {
+    collectBudgetForm();
+    var r = TX.recommendDestinations(state.budget);
+    state.budgetResult = r;
+    render();
+    if (r.ok) toast('按预算挑出了 ' + r.plan.cities.length + ' 座城市');
+  }
+  function budgetResultText() {
+    var r = state.budgetResult;
+    if (!r || !r.ok) return '';
+    var p = r.plan;
+    return ['【同行 · 预算推荐】', '总预算 ' + money(p.total) + ' · ' + p.people + ' 人 · ' + p.days + ' 天 · 人均上限 ' + money(p.perPersonCap), '']
+      .concat(p.cities.map(function (c, i) {
+        return (i + 1) + '. ' + c.city + '：单人约 ' + money(c.estimate) + '（住宿 ' + money(c.hotel) + '/晚' +
+          (c.rail ? '，往返城际 ' + money(c.rail) : '') + '）\n   ' + c.reason + '\n   亮点：' + c.highlights.join('、');
+      }))
+      .concat(['', '估算合计 ' + money(p.spent), '※ 费用为规则估算，出行前请以实时价格为准。']).join('\n');
+  }
+  function applyBudgetResult() {
+    var r = state.budgetResult;
+    if (!r || !r.ok || !r.plan.cities.length) { toast('请先生成推荐结果', true); return; }
+    var first = r.plan.cities[0];
+    var f = TX.emptyForm();
+    f.name = '我';
+    f.tripType = '跨城旅行';
+    f.origin = state.budget.originCity || first.city;
+    f.destination = first.city;
+    f.days = r.plan.days;
+    f.budget = r.plan.perPersonCap;
+    f.interests = state.budget.interests.slice();
+    f.wishes = r.plan.cities.slice(1).map(function (c) { return c.city; });
+    if (!f.wishes.length) f.wishes = first.highlights.slice(0, 3);
+    state.drafts.solo = { form: f, recs: {} };
+    state.view = 'solo';
+    state.viewingVersion = null;
+    state.activeTab = 'timeline';
+    render();
+    toast('已带入推荐城市，点「生成路线」即可出完整方案');
+  }
+
   /* ---------- 首页 ---------- */
   function renderHome() {
     var rooms = TX.allRooms();
@@ -96,8 +235,8 @@
       '    <h1>一个人说走就走，<br><em>一群人也能定下来</em></h1>',
       '    <p class="lead">同城就把想去的景点、打卡点、好吃的店串成一条少走回头路的环线，跨城就把几座城市连起来。填好起点和清单，先后顺序、每段怎么走、花多少钱都给你排好，最后还能回到出发地。</p>',
       '    <div class="hero-actions">',
-      '      <button class="btn btn-primary btn-lg" data-action="mode-solo">自己出发 <span class="ic">→</span></button>',
-      '      <button class="btn btn-sun btn-lg" data-action="mode-multi">建个房间，约上同伴 <span class="ic">→</span></button>',
+      '      <button class="btn btn-primary btn-lg" data-action="mode-budget">没想好去哪，按预算推荐 <span class="ic">→</span></button>',
+      '      <button class="btn btn-sun btn-lg" data-action="mode-solo">已有目的地，自己出发 <span class="ic">→</span></button>',
       '    </div>',
       '    <div class="hero-stats">',
       '      <div><strong>单人 / 多人</strong><span>两种模式都完整</span></div>',
@@ -125,7 +264,12 @@
       '    <div class="art-tag t3">👥 房间 <b>V2 已更新</b></div>',
       '  </div>',
       '</section>',
-      '<section class="mode-grid">',
+      '<section class="mode-grid three">',
+      '  <button class="mode-card featured" data-action="mode-budget">',
+      '    <div class="mode-icon">💡</div><h3>没想好去哪</h3>',
+      '    <p>只给预算、人数和几个候选城市，算法替你挑出预算内最值得去的组合，直接生成完整路线。</p>',
+      '    <span class="mode-go">按预算挑地方 →</span>',
+      '  </button>',
       '  <button class="mode-card" data-action="mode-solo">',
       '    <div class="mode-icon">🎒</div><h3>自己出发</h3>',
       '    <p>同城打卡、跨城旅行都能排。填好起点和想去的地方，系统排出游玩顺序与每段走法，还会推荐没写进清单的好地方。</p>',
@@ -642,13 +786,25 @@
             '<div class="st-tags"><span class="chip gray">' + esc(s.city) + '</span><span class="chip gray">' + esc(s.type) + '</span>' +
             (s.mealHint ? '<span class="chip sun">' + esc(s.mealHint) + '</span>' : '') +
             ownerNames(s, members) + '</div>' +
-            (s.activities && s.activities.length ? '<details class="stop-act"><summary>🍜 在这站还能做什么（' + s.activities.length + '）</summary>' +
-              '<div class="act-list">' + s.activities.map(function (a) {
-                return '<div class="act-item"><span class="act-kind">' + esc(a.kind) + '</span>' +
+            (function () {
+              var amapActs = s.amapNearby || [];
+              var builtinActs = s.activities || [];
+              if (!amapActs.length && !builtinActs.length) return '';
+              var total = amapActs.length + builtinActs.length;
+              function actRow(a) {
+                var live = a.source === 'amap';
+                return '<div class="act-item' + (live ? ' live' : '') + '"><span class="act-kind">' + esc(a.kind) + '</span>' +
                   '<div style="flex:1;min-width:0"><b>' + esc(a.title) + '</b>' +
+                  (a.distanceKm != null ? '<span class="act-dist">' + (a.distanceKm < 1 ? Math.round(a.distanceKm * 1000) + ' m' : a.distanceKm + ' km') + '</span>' : '') +
                   '<div class="tiny muted">' + esc(a.note) + '</div></div>' +
-                  '<span class="act-meta">' + esc(a.time) + ' · ' + (a.cost ? money(a.cost) + '/人' : '免费') + '</span></div>';
-              }).join('') + '</div></details>' : '') +
+                  '<span class="act-meta">' + esc(a.time) + ' · ' + (a.cost ? money(a.cost) + '/人' : '免费') +
+                  (live ? ' · 高德' : '') + '</span></div>';
+              }
+              return '<details class="stop-act"><summary>🍜 这站附近能吃什么、逛什么（' + total + '）</summary>' +
+                '<div class="act-list">' + amapActs.map(actRow).join('') + builtinActs.map(actRow).join('') + '</div>' +
+                '<div class="act-hint">按该站点坐标附近的店铺推荐，不同站点给出不同内容；距离与人均是估算，出发前请以地图 App 实时信息为准。</div>' +
+                '</details>';
+            })() +
             '</div>' +
             '<div class="stop-side"><b>停留 ' + (s.stay || 2) + 'h</b>' +
             (s.ticket ? '门票 ' + money(s.ticket) : '免费') +
@@ -866,9 +1022,15 @@
           (s.ticket ? ' · 门票 ' + money(s.ticket) : ' · 免费') +
           (s.spend ? ' · 人均约 ' + money(s.spend) : '') + '）' +
           (s.mealHint ? '  ← ' + s.mealHint : ''));
-        (s.activities || []).forEach(function (a) {
-          lines.push('       可打卡：' + a.title + '（' + a.kind + ' · ' + a.time + ' · 约 ' + money(a.cost) + '/人）');
-        });
+        var nearby = (s.amapNearby || []).concat(s.activities || []);
+        if (nearby.length) {
+          lines.push('       这站附近：');
+          nearby.forEach(function (a) {
+            lines.push('         · ' + a.title + '（' + a.kind +
+              (a.distanceKm != null ? ' · 约 ' + (a.distanceKm < 1 ? Math.round(a.distanceKm * 1000) + ' m' : a.distanceKm + ' km') : '') +
+              ' · ' + a.time + ' · ' + (a.cost ? money(a.cost) + '/人' : '免费') + '）' + (a.note ? ' ' + a.note : ''));
+          });
+        }
       });
       lines.push('');
     });
@@ -935,6 +1097,7 @@
     state.aiError = ''; state.aiNotice = '';
     render();
     toast('V' + r.plan.version + ' 方案已生成，路线、交通与推荐都准备好了');
+    enrichNearbyWithAmap(r.plan, state.view);
   }
 
   function runAIInsight() {
@@ -960,6 +1123,91 @@
     }).finally(function () {
       state.aiLoading = false; render();
     });
+  }
+
+  /* ---------- 高德数据源设置 ---------- */
+  async function openAmapSettings() {
+    if (!window.txDesktop || !window.txDesktop.getAmapSettings) {
+      toast('请在桌面版中配置高德 Key', true); return;
+    }
+    var s;
+    try { s = await window.txDesktop.getAmapSettings(); }
+    catch (e) { toast('读取高德设置失败', true); return; }
+    state.amap.keySet = !!s.keySet;
+    state.amap.key = s.key || '';
+    showModal('<h3>高德地图数据（可选）</h3>' +
+      '<p class="m-sub">填入高德开放平台的「Web 服务 Key」后，每个站点会自动补充附近 1–2 公里的真实店铺、饭馆和小店。Key 由主进程加密保存在本机，不会发给任何同伴。</p>' +
+      '<div class="form-row"><label class="field-label">高德 Web 服务 Key</label>' +
+      '<input class="input" id="amap-key" type="password" value="' + esc(s.key || '') + '" placeholder="在此粘贴 Key" autocomplete="off"></div>' +
+      '<div class="amap-help">' +
+      '<b>怎么申请（免费）</b>' +
+      '<div>1. 打开高德开放平台 console.amap.com，注册并登录。</div>' +
+      '<div>2. 进入「应用管理 → 我的应用 → 创建新应用」，再「添加 Key」。</div>' +
+      '<div>3. 服务平台选「Web 服务」（不是 Web 端 JS），提交后复制 Key 粘到上面。</div>' +
+      '<div>4. 个人开发者有每日免费调用额度，够日常规划使用。</div>' +
+      '</div>' +
+      '<div class="hint">不填 Key 也能完整使用：应用内置了 110 个带坐标的真实店铺，离线照样给每个站点推荐不同的附近玩法。填了 Key 只是更全更实时。</div>' +
+      '<div class="m-actions">' +
+      '<button class="btn btn-ghost" data-action="close-modal">取消</button>' +
+      '<button class="btn btn-ghost" data-action="amap-test">测试连接</button>' +
+      '<button class="btn btn-primary" data-action="amap-save">保存设置</button></div>');
+  }
+  async function saveAmapSettings() {
+    var el = document.getElementById('amap-key');
+    if (!el) return;
+    var key = el.value.trim();
+    try {
+      var s = await window.txDesktop.setAmapSettings({ key: key });
+      closeModal();
+      state.amap.keySet = !!s.keySet;
+      state.amap.key = s.key || '';
+      state.amap.status = 'idle';
+      toast(key ? '高德 Key 已保存到本机' : '已清空高德 Key，将使用内置数据');
+    } catch (e) { toast('保存失败：' + String(e && e.message || e), true); }
+  }
+  async function testAmapSettings() {
+    var el = document.getElementById('amap-key');
+    var key = el ? el.value.trim() : '';
+    if (key) {
+      try { await window.txDesktop.setAmapSettings({ key: key }); }
+      catch (e) { toast('保存 Key 失败', true); return; }
+    }
+    if (!window.txDesktop.amapTest) { toast('当前版本不支持高德测试', true); return; }
+    toast('正在测试高德连接…');
+    var r = await window.txDesktop.amapTest();
+    if (r && r.ok) toast('高德连接成功，样例：' + (r.sample || '已联通'));
+    else toast('高德连接失败：' + ((r && r.error) || '未知错误'), true);
+  }
+
+  // 生成方案后，若配置了高德 Key，异步给每个站点补充附近真实 POI
+  async function enrichNearbyWithAmap(plan, target) {
+    if (!plan || !window.txDesktop || !window.txDesktop.amapAround || !window.txDesktop.amapStatus) return;
+    var st;
+    try { st = await window.txDesktop.amapStatus(); } catch (e) { return; }
+    if (!st || !st.keySet) return;
+    var changed = false;
+    for (var i = 0; i < (plan.stops || []).length; i++) {
+      var s = plan.stops[i];
+      if (!s.lat || !s.lng || s.type === '枢纽') continue;
+      var r;
+      try {
+        r = await window.txDesktop.amapAround({
+          lat: s.lat, lng: s.lng, city: s.city,
+          keywords: '美食|咖啡|小吃|商店|景点',
+          radius: 2000
+        });
+      } catch (e) { continue; }
+      if (!r || !r.ok || !r.pois || !r.pois.length) continue;
+      // 跳过与站点同名，按距离排序
+      var pois = r.pois.filter(function (p) { return p.name !== s.name && p.distanceKm <= 2; }).slice(0, 4);
+      if (!pois.length) continue;
+      if (TX.applyAmapNearby(plan, s.name, pois)) changed = true;
+    }
+    if (changed) {
+      TX.save();
+      render();
+      toast('已用高德补充各站点附近的真实店铺');
+    }
   }
 
   async function openAISettings() {
@@ -1029,6 +1277,7 @@
   function render() {
     state.map = null;
     if (state.view === 'home') renderHome();
+    else if (state.view === 'budget') renderBudget();
     else if (state.view === 'solo') renderSolo();
     else if (state.view === 'room') renderRoom();
   }
@@ -1043,7 +1292,22 @@
       case 'modal-mask': if (e.target === el) closeModal(); break;
       case 'close-modal': closeModal(); break;
       case 'go-home': state.view = 'home'; state.viewingVersion = null; state.activeTab = 'timeline'; render(); window.scrollTo(0, 0); break;
+      case 'mode-budget':
+      case 'budget-mode': state.view = 'budget'; render(); window.scrollTo(0, 0); break;
       case 'mode-solo': state.view = 'solo'; state.viewingVersion = null; state.activeTab = 'timeline'; render(); window.scrollTo(0, 0); break;
+      case 'budget-city': {
+        var c = el.getAttribute('data-value'), arr = state.budget.cities;
+        var at = arr.indexOf(c); if (at >= 0) arr.splice(at, 1); else arr.push(c);
+        render(); break;
+      }
+      case 'budget-interest': {
+        var it = el.getAttribute('data-value'), ia = state.budget.interests;
+        var ix = ia.indexOf(it); if (ix >= 0) ia.splice(ix, 1); else ia.push(it);
+        render(); break;
+      }
+      case 'budget-recommend': doBudgetRecommend(); break;
+      case 'budget-apply': applyBudgetResult(); break;
+      case 'budget-copy': copyText(budgetResultText(), '预算推荐已复制'); break;
       case 'mode-multi': {
         var nr = TX.createRoom('我');
         state.view = 'room'; state.roomCode = nr.code; state.viewingVersion = null; state.activeTab = 'timeline';
@@ -1074,13 +1338,15 @@
       case 'show-help':
         showModal('<h3>怎么用</h3><p class="m-sub">这是可安装的桌面应用，房间、成员、方案版本和 AI 调用记录都保存在本机 SQLite 数据库。</p>' +
           '<div class="help-list">' +
-          '<div><span class="h-num">1</span><span><b>两种路线</b>表单顶部可切「同城多点打卡」或「跨城旅行」。同城填具体起点、要玩的城市和一串想去的点，默认排成回到起点的环线；点太多会自动拆成几天。</span></div>' +
+          '<div><span class="h-num">1</span><span><b>没想好去哪</b>点「按预算推荐」，填总预算、人数、候选城市，算法按人均上限挑出预算内最值得去的城市组合，可一键带入生成完整路线。</span></div>' +
+          '<div><span class="h-num">2</span><span><b>两种路线</b>表单顶部可切「同城多点打卡」或「跨城旅行」。同城填具体起点、要玩的城市和一串想去的点，默认排成回到起点的环线；点太多会自动拆成几天。</span></div>' +
           '<div><span class="h-num">2</span><span><b>多人</b>点「和同伴一起」创建房间，把 6 位邀请码发给同伴。</span></div>' +
           '<div><span class="h-num">3</span><span><b>一台电脑演示多人</b>在房间页点「新标签页以同伴身份加入」，每个标签页就是一位独立成员，数据实时同步。</span></div>' +
           '<div><span class="h-num">4</span><span><b>跨设备传递</b>导出「房间快照」文件，对方在首页导入，即可接着协作。</span></div>' +
           '<div><span class="h-num">5</span><span><b>方案迭代</b>后来者提交偏好后，房间顶部会提示可更新；点更新生成 V2、V3，历史版本与差异都能回看。</span></div>' +
           '<div><span class="h-num">6</span><span><b>AI 解读</b>生成路线后点「生成 AI 解读」，把已确定的路线讲成每天怎么玩、每站做什么、预算怎么取舍。先在顶部「AI 设置」填 OpenAI 兼容接口与密钥。</span></div>' +
-          '<div><span class="h-num">7</span><span><b>数据说明</b>房间、成员、方案与 AI 调用记录保存在本机 SQLite 数据库；密钥由主进程加密保存，不会发给同伴。</span></div>' +
+          '<div><span class="h-num">7</span><span><b>站点附近</b>每个站点的「这站附近能吃什么、逛什么」按该站坐标找 1–2 公里的具体店，不同站点内容不同。不配 Key 也能用内置 110 个真实店铺；想要更实时可在「高德设置」填 Web 服务 Key。</span></div>' +
+          '<div><span class="h-num">8</span><span><b>数据说明</b>房间、成员、方案与 AI 调用记录保存在本机 SQLite 数据库；密钥由主进程加密保存，不会发给同伴。</span></div>' +
           '</div><div class="m-actions"><button class="btn btn-primary" data-action="close-modal">知道了</button></div>');
         break;
       case 'add-wish': {
@@ -1127,6 +1393,9 @@
       case 'generate': doGenerate(); break;
       case 'ai-generate': runAIInsight(); break;
       case 'ai-settings': openAISettings(); break;
+      case 'amap-settings': openAmapSettings(); break;
+      case 'amap-save': saveAmapSettings(); break;
+      case 'amap-test': testAmapSettings(); break;
       case 'ai-settings-save': saveAISettings(); break;
       case 'ai-test': testAISettings(); break;
       case 'save-form': {

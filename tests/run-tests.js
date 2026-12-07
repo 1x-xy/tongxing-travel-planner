@@ -174,8 +174,72 @@ section('桌面应用结构');
   ok('提供 start/test/dist 脚本', ['start', 'test', 'dist'].every((k) => pkg.scripts[k]));
 }
 
+section('站点附近玩法（去重与具体化）');
+{
+  const c = browserContext();
+  const D = c.TX_DATA, TX = c.TX;
+  ok('内置带坐标店铺池已加载', D.VENUES.length >= 100, D.VENUES.length + ' 个');
+  const f = {
+    name: '小林', origin: '春熙路', destination: '成都',
+    wishes: ['武侯祠', '杜甫草堂', '陈麻婆豆腐', '人民公园', '宽窄巷子', '九眼桥'],
+    budget: 800, days: 2, tripType: '同城打卡', returnToStart: true,
+    interests: [], transport: '公共交通', pace: '宽松'
+  };
+  const plan = TX.generateSoloPlan(f, {}).plan;
+  const titles = plan.stops.flatMap((s) => (s.activities || []).map((a) => a.title));
+  ok('每个站点都有附近玩法', plan.stops.every((s) => (s.activities || []).length >= 2));
+  ok('同城各站点周边不重复', new Set(titles).size === titles.length, titles.length + ' 条全部唯一');
+  ok('没有 undefined 标题', titles.every((t) => !!t && t !== 'undefined'));
+  const withDist = titles.filter((_, i) => {
+    const all = plan.stops.flatMap((s) => s.activities || []);
+    return all[i].distanceKm != null;
+  });
+  ok('多数推荐带真实距离', withDist.length >= titles.length * 0.6, withDist.length + '/' + titles.length);
+  ok('含具体店名而非泛泛描述', titles.some((t) => /馆|店|茶|面|铺|街|咖啡|小吃/.test(t)));
+}
+
+section('预算驱动的目的地推荐');
+{
+  const c = browserContext();
+  const TX = c.TX;
+  const r = TX.recommendDestinations({
+    totalBudget: 12000, people: 3, days: 5, originCity: '上海',
+    cities: ['成都', '三亚', '西安', '杭州', '拉萨'],
+    interests: ['美食', '人文古迹']
+  });
+  ok('预算推荐返回成功', r.ok === true);
+  ok('人均上限计算正确', r.plan.perPersonCap === 4000, '¥' + r.plan.perPersonCap);
+  ok('推荐了城市组合', r.plan.cities.length >= 1 && r.plan.cities.length <= 4,
+    r.plan.cities.map((x) => x.city).join('、'));
+  ok('每城给出花费拆解', r.plan.cities.every((x) => x.estimate > 0 && x.hotel > 0 && x.highlights.length));
+  ok('处理了预算不足', TX.recommendDestinations({ totalBudget: 50, people: 1, cities: ['成都'] }).ok === false);
+  ok('处理了空候选城市', TX.recommendDestinations({ totalBudget: 5000, cities: [] }).ok === false);
+  const tight = TX.recommendDestinations({ totalBudget: 3000, people: 2, days: 3, cities: ['三亚', '成都'] });
+  ok('低预算给出超支提示', tight.ok && tight.plan.overBudgetCities.length > 0,
+    '超支城市：' + tight.plan.overBudgetCities.join('、'));
+}
+
+async function amapTests() {
+  section('高德数据源（可配置、失败降级）');
+  const amap = require(path.join(root, 'amap.js'));
+  const fakeDb = { getSetting: (k) => (k === 'amap.key' ? '' : '') };
+  ok('未配置 Key 时报告未配置', amap.hasKey(fakeDb) === false);
+  let threw = false;
+  try { await amap.around(30.65, 104.06, '成都', '美食', 2000, fakeDb); } catch (e) { threw = e.code === 'NO_KEY'; }
+  ok('未配置 Key 时明确抛错供降级', threw);
+  ok('POI 类别映射合理', amap.guessKind('餐饮服务') === '吃' && amap.guessKind('购物中心') === '逛');
+  const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+  ok('页面提供高德设置入口', /data-action="amap-settings"/.test(index));
+  ok('主进程提供高德 IPC', /amap:around/.test(main) && /amap:test/.test(main));
+  ok('高德结果合并到站点', /applyAmapNearby/.test(app));
+}
+module.exports._amapTests = amapTests;
+
 (async () => {
   if (module.exports._aiTests) await module.exports._aiTests();
+  if (module.exports._amapTests) await module.exports._amapTests();
   console.log('\n结果：' + pass + ' 项通过，' + fail + ' 项失败');
   process.exit(fail ? 1 : 0);
 })();

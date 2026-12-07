@@ -4,6 +4,7 @@ const path = require('node:path');
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const { LocalDatabase } = require('./db');
 const { callAI, testAI } = require('./ai');
+const amap = require('./amap');
 
 let database = null;
 let mainWindow = null;
@@ -48,6 +49,13 @@ function defaultSettings() {
   };
 }
 
+function amapSettings() {
+  return {
+    keySet: amap.hasKey(database),
+    key: database.getSetting('amap.key') || ''
+  };
+}
+
 function registerIPC() {
   ipcMain.on('db:getState', (event) => {
     event.returnValue = database.getState() || '';
@@ -64,10 +72,30 @@ function registerIPC() {
     if (s.apiKey !== undefined) database.setSetting('ai.apiKey', s.apiKey);
     return defaultSettings();
   });
+  ipcMain.handle('db:settings:amap:get', () => amapSettings());
+  ipcMain.handle('db:settings:amap:set', (_e, s) => {
+    if (s && s.key !== undefined) database.setSetting('amap.key', s.key);
+    return amapSettings();
+  });
   ipcMain.handle('db:stats', () => database.stats());
   ipcMain.handle('db:location', () => database.file);
   ipcMain.handle('ai:generate', async (_e, payload) => callAI(defaultSettings(), payload, database));
   ipcMain.handle('ai:test', async () => testAI(defaultSettings(), database));
+  ipcMain.handle('amap:status', () => ({ keySet: amap.hasKey(database) }));
+  ipcMain.handle('amap:test', async () => amap.test(database));
+  ipcMain.handle('amap:around', async (_e, p) => {
+    try {
+      return { ok: true, pois: await amap.around(p.lat, p.lng, p.city, p.keywords, p.radius, database) };
+    } catch (e) { return { ok: false, error: e.message, pois: [] }; }
+  });
+  ipcMain.handle('amap:geocode', async (_e, p) => {
+    try { return { ok: true, place: await amap.geocode(p.keyword, p.city, database) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('amap:direction', async (_e, p) => {
+    try { return { ok: true, route: await amap.direction(p.from, p.to, p.mode, database) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
   ipcMain.handle('app:version', () => app.getVersion());
   ipcMain.handle('app:new-window', (_e, query) => createWindow(query || ''));
   ipcMain.handle('app:show-db-location', async () => {

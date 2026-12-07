@@ -576,15 +576,91 @@
     });
   }
 
-  /* ---------- 站点周边玩法 ---------- */
+  /* ---------- 站点周边玩法：按站点坐标半径找具体店，全局去重 ---------- */
+  function toActivity(v, source) {
+    return {
+      kind: v.kind || '体验', title: v.name || v.title, note: v.note || '',
+      time: v.time || '1h', cost: v.cost || 0,
+      distanceKm: v.distanceKm == null ? null : v.distanceKm,
+      source: source || v.source || 'builtin'
+    };
+  }
+  function kindFitsSlot(kind, slot) {
+    if (!slot || slot === 'any') return true;
+    if (slot === 'noon' || slot === 'morning') return kind === '吃' || kind === '买';
+    if (slot === 'evening') return kind === '吃' || kind === '打卡' || kind === '歇脚';
+    if (slot === 'afternoon') return kind === '歇脚' || kind === '逛' || kind === '体验';
+    return true;
+  }
   function attachActivities(stops) {
-    stops.forEach(function (s, idx) {
-      var acts = D.activitiesForCity(s.city);
-      var rotated = acts.length ? acts.slice(idx % acts.length).concat(acts.slice(0, idx % acts.length)) : [];
-      var chosen = rotated.slice(0, 3);
-      chosen = chosen.concat(D.genericActivities(s).slice(0, chosen.length < 2 ? 2 : 1));
-      s.activities = chosen.slice(0, 4);
+    var used = {};
+    stops.forEach(function (s) { used[s.name] = 1; }); // 站点本身不再作为别的站的"附近店"
+    stops.forEach(function (s) {
+      var chosen = [], slot = s.slot || 'any';
+      // 1) 站点附近的具体店：真实坐标用 1.2/2/5 km 逐级放宽；估算坐标放宽更多
+      var radii = s.approx ? [4, 10] : [1.2, 2, 5];
+      var near = [];
+      radii.forEach(function (r) {
+        if (near.length >= 4) return;
+        (D.nearbyVenues(s.lat, s.lng, s.city, r, used) || []).forEach(function (v) {
+          if (near.indexOf(v) < 0 && !used[v.name]) near.push(v);
+        });
+      });
+      near.sort(function (a, b) {
+        var am = kindFitsSlot(a.kind, slot) ? 0 : 1, bm = kindFitsSlot(b.kind, slot) ? 0 : 1;
+        return am - bm || a.distanceKm - b.distanceKm;
+      });
+      near.forEach(function (v) {
+        if (chosen.length >= 4 || used[v.name]) return;
+        used[v.name] = 1;
+        chosen.push(toActivity(v, 'builtin'));
+      });
+      // 2) 内置店铺不够时，用城市级具体清单补齐（同样全局去重，不会重复）
+      if (chosen.length < 3) {
+        var cityActs = (D.activitiesForCity(s.city) || []).slice().sort(function (a, b) {
+          return (kindFitsSlot(a.kind, slot) ? 0 : 1) - (kindFitsSlot(b.kind, slot) ? 0 : 1);
+        });
+        for (var i = 0; i < cityActs.length && chosen.length < 3; i++) {
+          var a = cityActs[i];
+          if (used[a.title]) continue;
+          used[a.title] = 1;
+          chosen.push(toActivity({ name: a.title, kind: a.kind, note: a.note, time: a.time, cost: a.cost }, 'city'));
+        }
+      }
+      // 3) 仍不足才用类型兜底
+      if (chosen.length < 2) {
+        (D.genericActivities(s) || []).forEach(function (g) {
+          if (chosen.length >= 3 || used[g.title]) return;
+          used[g.title] = 1;
+          chosen.push(toActivity(g, 'generic'));
+        });
+      }
+      s.activities = chosen;
     });
+  }
+  // 高德异步结果合并进某个站点：放在最前，并保证跨站点不重复
+  function applyAmapNearby(plan, stopName, pois) {
+    if (!plan || !pois || !pois.length) return 0;
+    var used = {};
+    (plan.stops || []).forEach(function (s) {
+      (s.activities || []).forEach(function (a) { used[a.title] = 1; });
+    });
+    var added = 0;
+    (plan.stops || []).forEach(function (s) {
+      if (s.name !== stopName) return;
+      var merge = pois.filter(function (p) { return p.name && !used[p.name]; }).slice(0, 4).map(function (p) {
+        used[p.name] = 1;
+        return toActivity(p, 'amap');
+      });
+      s.amapNearby = merge;
+      added = merge.length;
+      (plan.days || []).forEach(function (d) {
+        (d.stops || []).forEach(function (ds) {
+          if (ds.name === stopName) ds.amapNearby = merge;
+        });
+      });
+    });
+    return added;
   }
   function buildCityGuides(origin, stops) {
     var order = [], counts = {}, used = {};
@@ -848,6 +924,93 @@
   }
   function resetSolo() { store.solo = { form: null, plans: [] }; save(); }
 
+  /* ---------- 模式 A：按总预算 + 人数，从候选城市里推荐去哪 ---------- */
+  function cityProfile(cityName, days, interests) {
+    var c = D.CITIES[cityName] || { name: cityName, hotel: 260, heat: 3, lat: 0, lng: 0 };
+    var spots = D.spotsForCity(cityName);
+    var types = {};
+    spots.forEach(function (s) { types[s.type] = (types[s.type] || 0) + 1; });
+    var avgTicket = spots.length ? Math.round(spots.reduce(function (a, s) { return a + (s.ticket || 0); }, 0) / spots.length) : 40;
+    var interestHits = (interests || []).reduce(function (a, it) {
+      var keys = (D.INTEREST_MAP[it] || []);
+      return a + keys.reduce(function (b, k) { return b + (types[k] || 0); }, 0);
+    }, 0);
+    var top = spots.slice().sort(function (a, b) { return b.rating - a.rating; }).slice(0, 3);
+    return {
+      city: cityName, hotel: c.hotel || 260, heat: c.heat || 3,
+      avgTicket: avgTicket, spotCount: spots.length, interestHits: interestHits,
+      lat: c.lat, lng: c.lng,
+      highlights: top.map(function (s) { return s.name; }),
+      // 单人单天基础花费：住宿 + 门票 + 餐饮 + 市内交通
+      perDay: Math.round((c.hotel || 260) + avgTicket + 120 + 35)
+    };
+  }
+  function recommendDestinations(input) {
+    input = input || {};
+    var total = num(input.totalBudget, 0);
+    var people = Math.min(20, Math.max(1, Math.round(num(input.people, 1))));
+    var days = Math.min(14, Math.max(1, Math.round(num(input.days, 4))));
+    var interests = Array.isArray(input.interests) ? input.interests : [];
+    var originCity = String(input.originCity || '').trim();
+    var candidates = (input.cities || []).map(function (c) { return String(c || '').trim(); }).filter(Boolean);
+    candidates = candidates.filter(function (c, i) { return candidates.indexOf(c) === i; });
+    if (total < 100) return { ok: false, error: '请填写总预算（至少 100 元）' };
+    if (!candidates.length) return { ok: false, error: '请至少选择一个候选城市' };
+
+    var perPersonCap = Math.round(total / people);
+    var origin = D.findCity(originCity);
+    var profiles = candidates.map(function (c) {
+      var p = cityProfile(c, days, interests);
+      var interKm = origin ? dist(origin, p) : 0;
+      var rail = Math.round(interKm * 0.45 * 2); // 往返高铁，未填出发地时不计
+      var onSite = p.perDay * days;
+      var est = onSite + rail;
+      var fit = perPersonCap > 0 ? Math.min(2, perPersonCap / Math.max(1, est)) : 0;
+      var value = p.heat * 2 + p.interestHits * 0.4 + p.spotCount * 0.1;
+      return {
+        city: c, perDay: p.perDay, hotel: p.hotel, onSite: onSite, interKm: Math.round(interKm), rail: rail,
+        estimate: est, affordable: est <= perPersonCap, fit: fit, value: value,
+        highlights: p.highlights, spotCount: p.spotCount, interestHits: p.interestHits,
+        reason: (est <= perPersonCap ? '预算内可覆盖' : '略超人均上限') + ' · ' + p.highlights.slice(0, 2).join('、') +
+          (p.interestHits ? ' · 合你选的口味' : '')
+      };
+    });
+    profiles.sort(function (a, b) {
+      if (a.affordable !== b.affordable) return a.affordable ? -1 : 1;
+      return (b.value - a.value) || (a.estimate - b.estimate);
+    });
+
+    // 贪心选城市组合：优先 affordable、价值高，直到总预算用完
+    var chosen = [], spent = 0;
+    profiles.forEach(function (p) {
+      if (chosen.length >= 4) return;
+      var add = p.estimate + (chosen.length ? Math.round(p.rail * 0.5) : 0);
+      if (chosen.length && spent + add > total) return;
+      if (!chosen.length && !p.affordable && profiles.some(function (x) { return x.affordable; })) return;
+      chosen.push(p); spent += add;
+    });
+    if (!chosen.length && profiles.length) { chosen = [profiles[0]]; spent = profiles[0].estimate; }
+
+    var remaining = Math.max(0, total - spent);
+    var plan = {
+      total: total, people: people, days: days, perPersonCap: perPersonCap,
+      cities: chosen, alternatives: profiles.filter(function (p) { return chosen.indexOf(p) < 0; }).slice(0, 4),
+      overBudgetCities: candidates.filter(function (c) {
+        var p = profiles.filter(function (x) { return x.city === c; })[0];
+        return p && !p.affordable;
+      }),
+      spent: spent, remaining: remaining,
+      overBudget: spent > total,
+      note: people > 1
+        ? '按 ' + total + ' 元总预算、' + people + ' 人计算，人均上限 ' + money(perPersonCap) + '。'
+        : '按总预算 ' + money(total) + ' 计算。' + (origin ? '已计入从 ' + originCity + ' 往返的高铁估算。' : '未填出发城市，交通费按市内计。')
+    };
+    return { ok: true, plan: plan };
+  }
+  function money(n) { return '¥' + Math.round(n || 0).toLocaleString('zh-CN'); }
+
+  function resetSolo() { store.solo = { form: null, plans: [] }; save(); }
+
   global.TX = {
     store: function () { return store; },
     save: save, reload: reload, onSync: onSync, clone: clone, uid: uid, num: num,
@@ -858,6 +1021,8 @@
     allRooms: allRooms, exportRoom: exportRoom, importRoom: importRoom,
     generateRoomPlan: generateRoomPlan, generateSoloPlan: generateSoloPlan,
     setDismissed: setDismissed, needsUpdate: needsUpdate, resetSolo: resetSolo,
-    buildPlan: buildPlan
+    buildPlan: buildPlan,
+    applyAmapNearby: applyAmapNearby,
+    recommendDestinations: recommendDestinations, cityProfile: cityProfile
   };
 })(window);

@@ -19,6 +19,13 @@ app.whenReady().then(async () => {
     baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: ''
   }));
   ipcMain.handle('db:settings:set', () => ({}));
+  ipcMain.handle('db:settings:amap:get', () => ({ keySet: false, key: '' }));
+  ipcMain.handle('db:settings:amap:set', () => ({ keySet: false, key: '' }));
+  ipcMain.handle('amap:status', () => ({ keySet: false }));
+  ipcMain.handle('amap:around', () => ({ ok: false, pois: [] }));
+  ipcMain.handle('amap:geocode', () => ({ ok: false }));
+  ipcMain.handle('amap:direction', () => ({ ok: false }));
+  ipcMain.handle('amap:test', () => ({ ok: false, error: '未配置' }));
   ipcMain.handle('app:version', () => '1.0.0');
 
   const win = new BrowserWindow({
@@ -42,6 +49,14 @@ app.whenReady().then(async () => {
 
   await shot('01-home.png');
 
+  await win.webContents.executeJavaScript(`document.querySelector('[data-action="mode-budget"]').click()`);
+  await wait(300);
+  await win.webContents.executeJavaScript(`document.querySelector('[data-action="budget-recommend"]').click()`);
+  await wait(400);
+  await shot('01b-budget-recommend.png');
+
+  await win.webContents.executeJavaScript(`document.querySelector('[data-action="go-home"]').click()`);
+  await wait(200);
   await win.webContents.executeJavaScript(`document.querySelector('[data-action="ai-settings"]').click()`);
   await wait(400);
   await shot('02-ai-settings.png');
