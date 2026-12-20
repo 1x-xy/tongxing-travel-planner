@@ -348,16 +348,103 @@
     });
     return out;
   }
+  // 把按路线排好序的站点切成 days 段：优先保证每天至少 1 个点，再让各天「游玩时长」尽量相等。
+  // 以前的做法是「塞满一天再开下一天」，点少天多时会出现前几天很满、后几天全空。
   function splitDays(stops, days, pace) {
-    var cap = pace === '紧凑' ? 11 : 7.5, groups = [], i;
+    days = Math.max(1, Math.round(days || 1));
+    var groups = [], i, n = stops.length;
     for (i = 0; i < days; i++) groups.push([]);
-    var day = 0, used = 0;
-    stops.forEach(function (s) {
-      var h = s.stay || 2;
-      if (used + h > cap && day < days - 1 && groups[day].length) { day++; used = 0; }
-      groups[day].push(s); used += h;
+    function wrap() { return groups.map(function (g, idx) { return { day: idx + 1, stops: g }; }); }
+    if (!n) return wrap();
+    if (n <= days) {
+      // 点比天数还少：按路线顺序一站一天铺开（缺的点由 fillGapStops 预先补齐）
+      for (i = 0; i < n; i++) groups[i].push(stops[i]);
+      return wrap();
+    }
+    // 连续分段动态规划：dp[g][i] = 前 i 个站点切成 g 天的最小偏差平方和
+    var h = stops.map(function (s) { return Math.max(0.5, s.stay || 2); });
+    var total = h.reduce(function (a, b) { return a + b; }, 0);
+    var target = total / days;
+    var pre = [0];
+    for (i = 0; i < n; i++) pre.push(pre[i] + h[i]);
+    var INF = 1e15;
+    var dp = [], cut = [], g, end, st;
+    for (g = 0; g <= days; g++) {
+      dp.push(new Array(n + 1).fill(INF));
+      cut.push(new Array(n + 1).fill(0));
+    }
+    dp[0][0] = 0;
+    for (g = 1; g <= days; g++) {
+      for (end = g; end <= n - (days - g); end++) {
+        for (st = g - 1; st < end; st++) {
+          if (dp[g - 1][st] >= INF) continue;
+          var diff = (pre[end] - pre[st]) - target;
+          var cost = dp[g - 1][st] + diff * diff;
+          if (cost < dp[g][end] - 1e-9) { dp[g][end] = cost; cut[g][end] = st; }
+        }
+      }
+    }
+    var bounds = [];
+    end = n;
+    for (g = days; g >= 1; g--) { bounds.unshift([cut[g][end], end]); end = cut[g][end]; }
+    bounds.forEach(function (b, idx) { groups[idx] = stops.slice(b[0], b[1]); });
+    return wrap();
+  }
+  // 判断两个去处名是不是同一个地方（含「熊猫基地 / 成都大熊猫繁育研究基地」这类简称）
+  function samePlaceName(a, b) {
+    a = String(a || '').replace(/\s/g, ''); b = String(b || '').replace(/\s/g, '');
+    if (!a || !b) return false;
+    if (a === b) return true;
+    function covered(x, y) {
+      if (x.length < 3 || x.length > y.length) return false;
+      for (var i = 0; i < x.length; i++) if (y.indexOf(x[i]) < 0) return false;
+      return true;
+    }
+    return covered(a, b) || covered(b, a);
+  }
+  // 站点少于天数时，从本城（同城）/途经城市（跨城）的高分点里补足，保证每天都有安排
+  function fillGapStops(stops, days, base) {
+    var need = days - stops.length;
+    if (need <= 0) return stops;
+    var used = {}, cities = [];
+    stops.forEach(function (s) { used[s.name] = 1; });
+    if (base.localMode) {
+      cities = [base.city || base.origin.city];
+    } else {
+      stops.forEach(function (s) {
+        if (s.city && s.city !== base.origin.city && cities.indexOf(s.city) < 0) cities.push(s.city);
+      });
+    }
+    var lists = cities.map(function (city) {
+      return (D.spotsForCity(city) || []).filter(function (sp) {
+        if (sp.type === '枢纽' || used[sp.name]) return false;
+        // 同名/别名点（如「熊猫基地」与「成都大熊猫繁育研究基地」）按坐标或名称去重，避免补出同一个地方
+        for (var i = 0; i < stops.length; i++) {
+          if (dist(stops[i], sp) < 0.25 || samePlaceName(stops[i].name, sp.name)) return false;
+        }
+        return true;
+      })
+        .sort(function (a, b) {
+          return ((b.real ? 1 : 0) - (a.real ? 1 : 0)) || (b.rating - a.rating) || ((a.ticket || 0) - (b.ticket || 0));
+        });
     });
-    return groups.map(function (g, idx) { return { day: idx + 1, stops: g }; });
+    var cheapTotal = lists.reduce(function (a, l) { return a + l.filter(function (sp) { return (sp.ticket || 0) <= 80; }).length; }, 0);
+    if (cheapTotal >= need) lists = lists.map(function (l) { return l.filter(function (sp) { return (sp.ticket || 0) <= 80; }); });
+    var picked = [], round = 0, guard = 0;
+    while (picked.length < need && guard++ < 60) {
+      var any = false;
+      for (var i = 0; i < lists.length && picked.length < need; i++) {
+        if (round < lists[i].length) { any = true; picked.push(lists[i][round]); }
+      }
+      if (!any) break;
+      round++;
+    }
+    if (!picked.length) return stops;
+    return stops.concat(picked.map(function (sp) {
+      var s = stopFromName(sp.name, 'autoFill', [], { city: sp.city });
+      s.autoFilled = true;
+      return s;
+    }));
   }
   function computeCost(origin, stops, days, members, pace, opts) {
     opts = opts || {};
@@ -843,9 +930,29 @@
     var totalStay = stops.reduce(function (a, s) { return a + (s.stay || 2); }, 0);
     var timeDays = Math.max(1, Math.ceil(totalStay / (pace === '紧凑' ? 11 : 9)));
     var days = Math.min(14, Math.max(Math.round(maxDays), needDays, base.localMode ? timeDays : 1));
-    var dayReason = days > Math.round(maxDays)
-      ? '按 ' + stops.length + ' 个点的停留时长，自动排成 ' + days + ' 天，每天从起点出发并回到起点'
-      : '';
+    // 点比天数少时先补足，再统一按停留时长均衡分到每天（不再把前两三天塞满、后面留空）
+    var filledCount = 0;
+    if (stops.length < days) {
+      var beforeFill = stops.length;
+      stops = fillGapStops(stops, days, base);
+      filledCount = stops.length - beforeFill;
+      if (filledCount) {
+        stops = orderStops(base.origin, stops, {
+          localMode: base.localMode, loop: loop, slotWeight: base.localMode ? 3 : 0
+        });
+      }
+    }
+    var dayReason = [];
+    if (days > Math.round(maxDays)) {
+      dayReason.push('按 ' + stops.length + ' 个点的停留时长，自动排成 ' + days + ' 天' +
+        (base.localMode ? '，每天从起点出发并回到起点' : ''));
+    }
+    if (filledCount) {
+      dayReason.push('原清单只有 ' + (stops.length - filledCount) + ' 个点，为了让 ' + days +
+        ' 天每天都有安排，已从' + (base.localMode ? '本城' : '途经城市') + '高分点里补 ' + filledCount +
+        ' 个（标注「系统补充」），可按需替换');
+    }
+    dayReason = dayReason.join('；');
     var dayGroups = splitDays(stops, days, pace);
     var legs = buildLegs(base.origin, stops, base.members, {
       localMode: base.localMode, loop: loop, dayGroups: dayGroups
@@ -1002,9 +1109,10 @@
       }),
       spent: spent, remaining: remaining,
       overBudget: spent > total,
-      note: people > 1
+      note: (people > 1
         ? '按 ' + total + ' 元总预算、' + people + ' 人计算，人均上限 ' + money(perPersonCap) + '。'
-        : '按总预算 ' + money(total) + ' 计算。' + (origin ? '已计入从 ' + originCity + ' 往返的高铁估算。' : '未填出发城市，交通费按市内计。')
+        : '按总预算 ' + money(total) + ' 计算。') +
+        (origin ? '已计入从 ' + origin.name + ' 往返的城际交通估算。' : '未填出发城市，城际交通暂按 0 计。')
     };
     return { ok: true, plan: plan };
   }

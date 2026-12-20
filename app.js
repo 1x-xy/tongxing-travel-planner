@@ -589,7 +589,7 @@
   }
 
   function sourceLabel(s) {
-    return { origin: '出发', destination: '目的地', wish: '想去的地方', recommend: '顺路推荐' }[s.source] || '站点';
+    return { origin: '出发', destination: '目的地', wish: '想去的地方', recommend: '顺路推荐', autoFill: '系统补充' }[s.source] || '站点';
   }
   function ownerNames(s, members) {
     if (!s.ownerIds || !s.ownerIds.length) return '';
@@ -1397,11 +1397,13 @@
       case 'budget-mode': state.view = 'budget'; render(); window.scrollTo(0, 0); break;
       case 'mode-solo': state.view = 'solo'; state.viewingVersion = null; state.activeTab = 'timeline'; render(); window.scrollTo(0, 0); break;
       case 'budget-city': {
+        collectBudgetForm();
         var c = el.getAttribute('data-value'), arr = state.budget.cities;
         var at = arr.indexOf(c); if (at >= 0) arr.splice(at, 1); else arr.push(c);
         render(); break;
       }
       case 'budget-interest': {
+        collectBudgetForm();
         var it = el.getAttribute('data-value'), ia = state.budget.interests;
         var ix = ia.indexOf(it); if (ix >= 0) ia.splice(ix, 1); else ia.push(it);
         render(); break;
@@ -1585,6 +1587,15 @@
   document.addEventListener('input', function (e) {
     var t = e.target, field = t.getAttribute && t.getAttribute('data-field');
     if (!field) return;
+    // 预算推荐表单：边填边写回 state.budget，点选候选城市/偏好触发重绘时不会把已填内容冲掉
+    if (field.indexOf('budget-') === 0) {
+      var b = state.budget;
+      if (field === 'budget-total') b.totalBudget = t.value;
+      else if (field === 'budget-people') b.people = t.value;
+      else if (field === 'budget-days') b.days = t.value;
+      else if (field === 'budget-origin') b.originCity = String(t.value || '');
+      return;
+    }
     var key = t.getAttribute('data-form-key'), d = state.drafts[key];
     if (!d) return;
     if (field === 'wish') d.wishes[+t.getAttribute('data-index')] = t.value;

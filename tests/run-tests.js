@@ -90,6 +90,43 @@ section('内置数据与路线算法');
   ok('状态已持久化到本地存储', !!c.localStorage.getItem('tongxing.v1'));
 }
 
+section('行程按天数均衡分配（每天都有安排）');
+{
+  const c = browserContext();
+  const TX = c.TX;
+  const base = {
+    name: '小林', origin: '春熙路', destination: '成都', budget: 3000, interests: [],
+    transport: '公共交通', pace: '宽松', date: '', tripType: '同城打卡', returnToStart: true
+  };
+  const p7 = TX.generateSoloPlan(Object.assign({}, base, {
+    days: 5, wishes: ['熊猫基地', '宽窄巷子', '武侯祠', '杜甫草堂', '人民公园', '太古里', '锦里']
+  }), {}).plan;
+  ok('5 天 7 个点：每天至少 1 站', p7.days.every((d) => d.stops.length >= 1),
+    p7.days.map((d) => d.stops.length).join('+'));
+  ok('5 天 7 个点：没有一天空着', p7.days.filter((d) => !d.stops.length).length === 0);
+  const hrs7 = p7.days.map((d) => d.stops.reduce((a, s) => a + (s.stay || 2), 0));
+  ok('5 天 7 个点：每天时长差不超过 2 小时', Math.max(...hrs7) - Math.min(...hrs7) <= 2, hrs7.join(' / '));
+  ok('5 天 7 个点：不再出现单日塞 4 站', Math.max(...p7.days.map((d) => d.stops.length)) <= 2);
+
+  const p4 = TX.generateSoloPlan(Object.assign({}, base, {
+    days: 5, wishes: ['熊猫基地', '宽窄巷子', '武侯祠', '杜甫草堂']
+  }), {}).plan;
+  ok('5 天只有 4 个点：自动补足到 5 站且每天 1 站', p4.stops.length === 5 && p4.days.every((d) => d.stops.length === 1),
+    p4.days.map((d) => d.stops.length).join('+'));
+  ok('补入站点标注为系统补充', p4.stops.filter((s) => s.source === 'autoFill').length === 1);
+  ok('补入站点不与原清单重复（含别名）', new Set(p4.stops.map((s) => s.name.replace(/^成都/, '').replace(/远洋/, ''))).size === p4.stops.length,
+    p4.stops.map((s) => s.name).join(','));
+  ok('补点时给出说明', /系统补充|补 \d+ 个/.test(p4.dayReason));
+
+  const pc = TX.generateSoloPlan(Object.assign({}, base, {
+    origin: '上海', destination: '成都', tripType: '跨城旅行', returnToStart: false,
+    days: 5, wishes: ['西安', '杭州']
+  }), {}).plan;
+  ok('跨城 5 天 3 城：每天也都有安排', pc.days.every((d) => d.stops.length >= 1),
+    pc.days.map((d) => d.stops.length).join('+'));
+  ok('跨城补点只补途经城市、不补出发地', pc.stops.filter((s) => s.source === 'autoFill').every((s) => s.city !== '上海'));
+}
+
 section('多人房间与版本迭代');
 {
   const c = browserContext();
