@@ -208,23 +208,41 @@
   function applyBudgetResult() {
     var r = state.budgetResult;
     if (!r || !r.ok || !r.plan.cities.length) { toast('请先生成推荐结果', true); return; }
-    var first = r.plan.cities[0];
+    var p = r.plan;
+    var first = p.cities[0];
+    var others = p.cities.slice(1).map(function (c) { return c.city; });
+    var startCity = String(state.budget.originCity || '').trim();
+    var cross = others.length > 0 || (!!startCity && startCity !== first.city) || !first.highlights.length;
     var f = TX.emptyForm();
     f.name = '我';
-    f.tripType = '跨城旅行';
-    f.origin = state.budget.originCity || first.city;
-    f.destination = first.city;
-    f.days = r.plan.days;
-    f.budget = r.plan.perPersonCap;
+    f.days = p.days;
+    f.budget = p.perPersonCap;
     f.interests = state.budget.interests.slice();
-    f.wishes = r.plan.cities.slice(1).map(function (c) { return c.city; });
-    if (!f.wishes.length) f.wishes = first.highlights.slice(0, 3);
-    state.drafts.solo = { form: f, recs: {} };
+    f.origin = startCity || first.city;
+    f.destination = first.city;
+    if (cross) {
+      // 多城：首城作目的地，其余城市作愿望点串成城际顺序；单城但途经另一出发城市时同样按跨城走
+      f.tripType = '跨城旅行';
+      f.wishes = others.length ? others : first.highlights.slice(0, 3);
+    } else {
+      // 单城：按同城多点打卡排环线，推荐亮点直接带入愿望清单
+      f.tripType = '同城打卡';
+      f.wishes = first.highlights.slice(0, 4);
+    }
+    state.drafts.solo = seedForm(f, '我');
     state.view = 'solo';
     state.viewingVersion = null;
+    state.selected = {};
     state.activeTab = 'timeline';
+    state.recFilter = 'all';
+    state.aiError = ''; state.aiNotice = '';
+
+    var res = TX.generateSoloPlan(state.drafts.solo, { reason: '按预算推荐生成路线' });
     render();
-    toast('已带入推荐城市，点「生成路线」即可出完整方案');
+    if (!res.ok) { toast(res.error || '生成路线失败，请检查表单', true); return; }
+    state.drafts.solo = seedForm(TX.store().solo.form || state.drafts.solo, '我');
+    toast('已按预算推荐生成 V' + res.plan.version + ' 完整路线');
+    enrichNearbyWithAmap(res.plan, 'solo');
   }
 
   /* ---------- 首页 ---------- */
