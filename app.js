@@ -581,7 +581,8 @@
         '<button class="btn btn-ghost btn-sm" data-action="ai-settings">检查 AI 设置</button></div></div>';
     } else {
       inner = '<div class="ai-empty"><div class="es-icon">✨</div><div><b>让 AI 把这条路线讲明白</b>' +
-        '<p>生成每天的游玩节奏、每站建议做什么、推荐怎么取舍和同行协调建议。地点与费用仍以已生成的路线为准。</p></div>' +
+        '<p>生成每天的游玩节奏、每站建议做什么、推荐怎么取舍和同行协调建议。地点与费用仍以已生成的路线为准。</p>' +
+        '<div class="ai-key-hint">需要你自己的 AI 密钥（如 DeepSeek）才能调用：<button class="link-btn" data-action="ai-settings">去填 AI 密钥</button></div></div>' +
         '<button class="btn btn-primary btn-sm" data-action="ai-generate">生成 AI 解读</button></div>';
     }
     return '<div class="card ai-card">' + title +
@@ -766,6 +767,7 @@
       '      <div class="s-value">' + money(c.perPerson) + '<small> / ' + money(c.limit) + '</small></div></div>',
       '  </div>',
       plan.dayReason ? '<div class="day-reason">ℹ️ ' + esc(plan.dayReason) + '</div>' : '',
+      dayFitHTML(plan, target),
       routeChainHTML(plan),
       tabs, body,
       '  <div class="divider"></div>',
@@ -773,6 +775,57 @@
       '  <div class="cost-grid">' + costRows + '</div>', tips,
       '</div>'
     ].join('');
+  }
+  // 计划天数被顺路推荐撑大时，给出「怎么压回计划天数」的具体建议
+  function dayFitHTML(plan, target) {
+    var f = plan.dayFit;
+    if (!f) return '';
+    var isSolo = target === 'solo';
+    var lines = [];
+    lines.push('<div class="df-line">当前排成 <b>' + f.days + ' 天</b>，比你计划的 <b>' + f.targetDays + ' 天</b> 多 ' + f.over +
+      ' 天：加入顺路推荐后总停留约 ' + f.totalStay + ' 小时，按现在的「' + esc(f.pace) + '」节奏、每天约 9 小时算，' +
+      f.targetDays + ' 天放不下。</div>');
+    if (f.pace !== '紧凑') {
+      if (f.compactOk) {
+        lines.push('<div class="df-opt"><b>① 改成「紧凑」节奏</b>：' + f.targetDays + ' 天可以排下全部 ' + plan.stops.length +
+          ' 个点，平均每天约 ' + f.avgIfTarget + ' 小时。' +
+          (isSolo ? ' <button class="btn btn-soft btn-sm" data-action="fit-compact">改为紧凑并重排</button>' : '') + '</div>');
+      } else if (f.compactAfterRemoveOk) {
+        lines.push('<div class="df-opt"><b>① 改成「紧凑」节奏</b>：单改节奏仍需 ' + f.compactDays +
+          ' 天（单日点太多或停留太长），建议配合下面删掉几个顺路点。</div>');
+      } else {
+        lines.push('<div class="df-opt"><b>① 改成「紧凑」节奏</b>：仍要 ' + f.compactDays +
+          ' 天，只靠节奏压不回 ' + f.targetDays + ' 天。</div>');
+      }
+    }
+    if (f.removeList.length) {
+      var recH = Math.round(f.removeList.reduce(function (a, x) { return a + x.stay; }, 0) * 10) / 10;
+      var recChips = f.removeList.map(function (x) {
+        return '<span class="df-chip">' + esc(x.name) + ' · ' + x.stay + 'h</span>';
+      }).join('');
+      lines.push('<div class="df-opt"><b>② 去掉这几个顺路加入的点</b>（' + f.removeList.length + ' 个，共省约 ' + recH + ' 小时）：' +
+        recChips + ' → ' + (f.daysAfterRemove <= f.targetDays
+          ? '可回到 ' + f.targetDays + ' 天。'
+          : '仍要 ' + f.daysAfterRemove + ' 天，还需看第③条。') +
+        (isSolo && f.daysAfterRemove <= f.targetDays
+          ? ' <button class="btn btn-sun btn-sm" data-action="fit-trim" data-mode="rec">去掉并重排</button>' : '') + '</div>');
+    }
+    if (f.wishRemoveList.length) {
+      var wishH = Math.round(f.wishRemoveList.reduce(function (a, x) { return a + x.stay; }, 0) * 10) / 10;
+      var wishChips = f.wishRemoveList.map(function (x) {
+        return '<span class="df-chip">' + esc(x.name) + ' · ' + x.stay + 'h</span>';
+      }).join('');
+      lines.push('<div class="df-opt"><b>③ 你填的清单里也得再少去几个</b>（停留最长的先，共省约 ' + wishH + ' 小时）：' + wishChips +
+        (f.daysAfterWishRemove <= f.targetDays
+          ? ' → 连同第②条一起去掉后，可回到 ' + f.targetDays + ' 天。'
+          : ' → 去掉后仍需 ' + f.daysAfterWishRemove + ' 天，建议同时改紧凑。') +
+        (isSolo && f.daysAfterWishRemove <= f.targetDays
+          ? ' <button class="btn btn-sun btn-sm" data-action="fit-trim" data-mode="all">按建议去掉并重排</button>' : '') + '</div>');
+    }
+    return '<div class="day-fit"><div class="df-title">⏱ 想把行程严格控制在 ' + f.targetDays + ' 天？</div>' + lines.join('') +
+      '<div class="df-foot">' + (isSolo
+        ? '按建议重排会生成新版本，旧方案仍保留可回看；也可以在下面时间轴里自行取舍。'
+        : '多人房间可把偏好里的节奏改为「紧凑」后重新生成，或由成员去掉不必要的点。') + '</div></div>';
   }
   function timelineHTML(plan, members) {
     var origin = plan.origin;
@@ -1129,22 +1182,32 @@
     }
     var cp = currentPlan();
     if (!cp.plan) { toast('请先生成一条路线', true); return; }
-    state.aiLoading = true; state.aiError = ''; state.aiNotice = ''; render();
-    window.txDesktop.aiGenerate({
-      mode: cp.target === 'solo' ? 'solo' : 'room',
-      plan: cp.plan
-    }).then(function (insight) {
-      cp.plan.aiInsight = insight;
-      TX.save();
-      state.aiNotice = '';
-      render();
-      toast('AI 解读已生成并保存到当前版本');
-    }).catch(function (err) {
-      state.aiError = String(err && err.message || err || '未知错误');
-      render();
-      toast('AI 解读失败：' + state.aiError, true);
-    }).finally(function () {
-      state.aiLoading = false; render();
+    if (state.aiLoading) return;
+    // 先看有没有填 AI 密钥：没填就直接打开说明（讲清 AI 密钥是什么、怎么申请），不再只报一句看不懂的错
+    var check = window.txDesktop.getSettings ? window.txDesktop.getSettings() : Promise.resolve(null);
+    Promise.resolve(check).then(function (s) {
+      if (s && !String(s.apiKey || '').trim()) { openAIHelp(); return; }
+      state.aiLoading = true; state.aiError = ''; state.aiNotice = ''; render();
+      return window.txDesktop.aiGenerate({
+        mode: cp.target === 'solo' ? 'solo' : 'room',
+        plan: cp.plan
+      }).then(function (insight) {
+        cp.plan.aiInsight = insight;
+        TX.save();
+        state.aiNotice = '';
+        render();
+        toast('AI 解读已生成并保存到当前版本');
+      }).catch(function (err) {
+        var msg = String(err && err.message || err || '未知错误');
+        state.aiError = msg;
+        render();
+        toast('AI 解读失败：' + msg, true);
+        if (/尚未配置|NO_KEY|缺少.*密钥/.test(msg)) openAIHelp();
+      }).finally(function () {
+        state.aiLoading = false; render();
+      });
+    }).catch(function (e) {
+      toast('读取 AI 设置失败：' + String(e && e.message || e), true);
     });
   }
 
@@ -1320,17 +1383,36 @@
     catch (e) { toast('读取 AI 设置失败', true); return; }
     showModal('<h3>AI 服务设置</h3>' +
       '<p class="m-sub">支持 OpenAI 兼容的 chat completions 接口。' + (IS_WEB ? '密钥只存在你自己的浏览器里，每次请求由浏览器直接发往你填写的服务地址；接口需要允许网页跨域调用。' : '密钥写入本机 SQLite，由主进程保存与调用，不会下发到页面或其他成员。') + '</p>' +
+      '<div class="ai-presets"><div class="ap-title">常见服务商（点一下自动填入接口地址和模型，再粘你自己的密钥）</div>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="ai-preset" data-base="https://api.deepseek.com/v1" data-model="deepseek-chat" data-name="DeepSeek">DeepSeek</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="ai-preset" data-base="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-plus" data-name="通义千问">通义千问</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="ai-preset" data-base="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4-flash" data-name="智谱 GLM">智谱 GLM</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="ai-preset" data-base="https://api.openai.com/v1" data-model="gpt-4o-mini" data-name="OpenAI">OpenAI</button></div>' +
       '<div class="form-row"><label class="field-label">接口根地址</label>' +
-      '<input class="input" id="ai-base-url" value="' + esc(s.baseUrl || '') + '" placeholder="https://api.openai.com/v1"></div>' +
+      '<input class="input" id="ai-base-url" value="' + esc(s.baseUrl || '') + '" placeholder="https://api.deepseek.com/v1"></div>' +
       '<div class="form-row"><label class="field-label">模型名称</label>' +
-      '<input class="input" id="ai-model" value="' + esc(s.model || '') + '" placeholder="gpt-4o-mini"></div>' +
-      '<div class="form-row"><label class="field-label">API 密钥</label>' +
-      '<input class="input" id="ai-api-key" type="password" value="' + esc(s.apiKey || '') + '" placeholder="sk-..." autocomplete="off"></div>' +
-      '<div class="hint">切换服务商后建议点「测试连接」。测试与正式解读都会在本地留下调用记录（不含密钥）。未配置或断网时，路线仍可正常生成。</div>' +
+      '<input class="input" id="ai-model" value="' + esc(s.model || '') + '" placeholder="deepseek-chat"></div>' +
+      '<div class="form-row"><label class="field-label">API 密钥 <span class="tiny muted" style="font-weight:400">（在服务商控制台申请的 Key，不是登录密码）</span></label>' +
+      '<input class="input" id="ai-api-key" type="password" value="' + esc(s.apiKey || '') + '" placeholder="sk-...（DeepSeek 等以 sk- 开头）" autocomplete="off"></div>' +
+      '<div class="hint">切换服务商后建议点「测试连接」。测试与正式解读都会在本地留下调用记录（不含密钥）。未配置或断网时，路线仍可正常生成，只是不出 AI 文字解读。</div>' +
       '<div class="m-actions">' +
       '<button class="btn btn-ghost" data-action="close-modal">取消</button>' +
       '<button class="btn btn-ghost" data-action="ai-test">测试连接</button>' +
       '<button class="btn btn-primary" data-action="ai-settings-save">保存设置</button></div>');
+  }
+
+  // 首次使用 / 未填密钥时的说明：AI 密钥是什么、为什么应用不带、怎么申请怎么填
+  function openAIHelp() {
+    showModal('<h3>AI 解读需要先填「AI 密钥」</h3>' +
+      '<p class="m-sub">「AI 密钥」不是本应用的账号或密码，而是你在 AI 模型服务商（DeepSeek、通义千问、智谱、OpenAI 等）控制台申请的一串调用凭证，通常以 <code>sk-</code> 开头。应用用它替你调用大模型，用量费用从你的服务商账户按量扣除（通常几毛钱一次）。</p>' +
+      '<div class="help-list">' +
+      '<div><span class="h-num">1</span><span><b>为什么应用不内置 AI 密钥</b>AI 调用按 token 计费并绑定个人账户，公共 Key 会被刷爆或随时失效，所以只保留「本人填本人的 Key」，并只保存在本机（SQLite，加密存储）。</span></div>' +
+      '<div><span class="h-num">2</span><span><b>怎么申请（以 DeepSeek 为例）</b>打开 <code>platform.deepseek.com</code> → 注册登录 → 左侧「API keys」→ 创建 API key → 立即复制 <code>sk-...</code>（只显示一次）→ 在「充值」里充少量余额。</span></div>' +
+      '<div><span class="h-num">3</span><span><b>在应用里怎么填</b>点右上角「AI 设置」→ 点一下「DeepSeek」自动填好接口地址 <code>https://api.deepseek.com/v1</code> 和模型 <code>deepseek-chat</code> → 粘贴你的密钥 → 点「测试连接」→ 保存。回来再点「生成 AI 解读」就行。</span></div>' +
+      '<div><span class="h-num">4</span><span><b>不配也能正常用</b>路线、顺序、交通、费用、周边店铺、顺路推荐都不依赖 AI；AI 只负责把已生成的路线讲成「每天怎么玩、吃什么、怎么取舍」的文字解读。</span></div>' +
+      '</div>' +
+      '<div class="m-actions"><button class="btn btn-ghost" data-action="close-modal">稍后再说</button>' +
+      '<button class="btn btn-primary" data-action="ai-help-settings">去填写 AI 设置 →</button></div>');
   }
 
   async function saveAISettings() {
@@ -1447,7 +1529,7 @@
           '<div><span class="h-num">3</span><span><b>' + (IS_WEB ? '同一浏览器演示多人' : '一台电脑演示多人') + '</b>在房间页点「新标签页以同伴身份加入」，每个标签页就是一位独立成员，数据实时同步。</span></div>' +
           '<div><span class="h-num">4</span><span><b>跨设备传递</b>导出「房间快照」文件，对方在首页导入，即可接着协作。</span></div>' +
           '<div><span class="h-num">5</span><span><b>方案迭代</b>后来者提交偏好后，房间顶部会提示可更新；点更新生成 V2、V3，历史版本与差异都能回看。</span></div>' +
-          '<div><span class="h-num">6</span><span><b>AI 解读</b>生成路线后点「生成 AI 解读」，把已确定的路线讲成每天怎么玩、每站做什么、预算怎么取舍。先在顶部「AI 设置」填 OpenAI 兼容接口与密钥。</span></div>' +
+          '<div><span class="h-num">6</span><span><b>AI 解读</b>生成路线后点「生成 AI 解读」，把已确定的路线讲成每天怎么玩、每站做什么、预算怎么取舍。它需要先在顶部「AI 设置」填你自己的 <b>AI 密钥</b>：即 DeepSeek、通义千问等服务商控制台申请的 API Key（如 <code>sk-...</code>，按量计费），不是本应用账号；不填不影响路线、交通、预算与推荐，只是不出 AI 文字解读。</span></div>' +
           '<div><span class="h-num">7</span><span><b>站点附近</b>每个站点的「这站附近能吃什么、逛什么」按该站坐标找 1–2 公里的具体店，不同站点内容不同。不配 Key 也能用内置 110 个真实店铺；想要更实时可在「高德设置」填 Web 服务 Key。</span></div>' +
           '<div><span class="h-num">8</span><span><b>数据说明</b>' + (IS_WEB ? '房间、成员、方案与 AI 调用记录保存在本机浏览器（localStorage），不上传服务器；换浏览器、清缓存或换设备都看不到原有数据，需要跨设备请用「导出房间快照」。' : '房间、成员、方案与 AI 调用记录保存在本机 SQLite 数据库；密钥由主进程加密保存，不会发给同伴。') + '</span></div>' +
           '</div><div class="m-actions"><button class="btn btn-primary" data-action="close-modal">知道了</button></div>');
@@ -1494,8 +1576,59 @@
         break;
       }
       case 'generate': doGenerate(); break;
+      case 'fit-compact': {
+        var cpFc = currentPlan();
+        if (!cpFc.plan || cpFc.target !== 'solo') { toast('多人房间请在偏好里把节奏改为「紧凑」后重新生成', true); break; }
+        var fitFc = cpFc.plan.dayFit || {};
+        var dfc = soloDraft();
+        dfc.form.pace = '紧凑';
+        var rfc = TX.generateSoloPlan(TX.normalizeForm(dfc.form), {
+          reason: '改为紧凑节奏，尝试压回 ' + (fitFc.targetDays || cpFc.plan.days.length) + ' 天'
+        });
+        if (!rfc.ok) { toast(rfc.error, true); break; }
+        state.viewingVersion = null; state.selected = {}; state.activeTab = 'timeline';
+        state.aiError = ''; state.aiNotice = '';
+        render();
+        toast(rfc.plan.days.length <= (fitFc.targetDays || rfc.plan.days.length)
+          ? '已改为紧凑节奏，行程控制在 ' + rfc.plan.days.length + ' 天'
+          : '已改为紧凑节奏，当前点位仍需 ' + rfc.plan.days.length + ' 天，可按新提示再删减', rfc.plan.days.length > (fitFc.targetDays || 99));
+        enrichNearbyWithAmap(rfc.plan, 'solo');
+        break;
+      }
+      case 'fit-trim': {
+        var cpFt = currentPlan();
+        if (!cpFt.plan || cpFt.target !== 'solo' || !cpFt.plan.dayFit) break;
+        var fitFt = cpFt.plan.dayFit;
+        var modeFt = el.getAttribute('data-mode') || 'rec';
+        var namesFt = fitFt.removeList.map(function (x) { return x.name; });
+        if (modeFt === 'all') namesFt = namesFt.concat(fitFt.wishRemoveList.map(function (x) { return x.name; }));
+        if (!namesFt.length) break;
+        var dft = soloDraft();
+        dft.form.wishes = (dft.form.wishes || []).filter(function (w) { return namesFt.indexOf(w) < 0; });
+        var rft = TX.generateSoloPlan(TX.normalizeForm(dft.form), {
+          removeNames: namesFt,
+          reason: '按建议去掉 ' + namesFt.length + ' 个点（' + namesFt.slice(0, 4).join('、') + (namesFt.length > 4 ? ' 等' : '') + '），压回 ' + fitFt.targetDays + ' 天'
+        });
+        if (!rft.ok) { toast(rft.error, true); break; }
+        state.viewingVersion = null; state.selected = {}; state.activeTab = 'timeline';
+        state.aiError = ''; state.aiNotice = '';
+        render();
+        toast(rft.plan.days.length <= fitFt.targetDays
+          ? '已去掉 ' + namesFt.length + ' 个点，行程回到 ' + rft.plan.days.length + ' 天'
+          : '已去掉 ' + namesFt.length + ' 个点，当前仍需 ' + rft.plan.days.length + ' 天', rft.plan.days.length > fitFt.targetDays);
+        enrichNearbyWithAmap(rft.plan, 'solo');
+        break;
+      }
       case 'ai-generate': runAIInsight(); break;
       case 'ai-settings': openAISettings(); break;
+      case 'ai-help-settings': closeModal(); openAISettings(); break;
+      case 'ai-preset': {
+        var pBase = document.getElementById('ai-base-url'), pModel = document.getElementById('ai-model');
+        if (pBase) pBase.value = el.getAttribute('data-base') || '';
+        if (pModel) pModel.value = el.getAttribute('data-model') || '';
+        toast('已填入 ' + (el.getAttribute('data-name') || '该服务商') + ' 的接口地址和模型，接着粘贴你的密钥');
+        break;
+      }
       case 'amap-settings': openAmapSettings(); break;
       case 'amap-save': saveAmapSettings(); break;
       case 'amap-test': testAmapSettings(); break;

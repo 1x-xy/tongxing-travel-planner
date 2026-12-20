@@ -127,6 +127,34 @@ section('行程按天数均衡分配（每天都有安排）');
   ok('跨城补点只补途经城市、不补出发地', pc.stops.filter((s) => s.source === 'autoFill').every((s) => s.city !== '上海'));
 }
 
+section('天数超出计划时的压缩建议');
+{
+  const c = browserContext();
+  const TX = c.TX;
+  const base = {
+    name: '小林', origin: '春熙路', destination: '成都', budget: 6000, interests: ['美食', '夜景'],
+    transport: '公共交通', pace: '宽松', date: '', tripType: '同城打卡', returnToStart: true, days: 5,
+    wishes: ['熊猫基地', '宽窄巷子', '武侯祠', '杜甫草堂', '人民公园', '太古里', '锦里', '文殊院']
+  };
+  const v1 = TX.generateSoloPlan(base, {}).plan;
+  const ids = v1.recommendations.map((r) => r.id);
+  const v2 = TX.generateSoloPlan(base, { acceptedIds: ids, reason: '采纳全部推荐' }).plan;
+  ok('采纳大量顺路推荐后天数会超出计划', v2.days.length > 5, v2.days.length + ' 天');
+  ok('超出时给出压缩建议对象', !!v2.dayFit && v2.dayFit.targetDays === 5 && v2.dayFit.over === v2.days.length - 5);
+  ok('建议里列出可去掉的顺路点', v2.dayFit.removeList.length > 0 && v2.dayFit.removeList.every((x) => x.stay > 0),
+    v2.dayFit.removeList.map((x) => x.name + '/' + x.stay + 'h').join('、'));
+  ok('按建议去掉顺路点可压回 5 天', v2.dayFit.daysAfterRemove <= 5, '去掉 ' + v2.dayFit.removeList.length + ' 个 → ' + v2.dayFit.daysAfterRemove + ' 天');
+  const names = v2.dayFit.removeList.map((x) => x.name);
+  const v3 = TX.generateSoloPlan(base, { removeNames: names, reason: '去掉顺路点' }).plan;
+  ok('重排后实际回到 5 天', v3.days.length === 5, v3.days.length + ' 天');
+  ok('去掉的顺路点不会回来', names.every((n) => !v3.stops.some((s) => s.name === n)), v3.stops.length + ' 站');
+  ok('去掉的点不再出现在顺路推荐里', names.every((n) => !v3.recommendations.some((r) => r.name === n)));
+  ok('5 天计划不再带压缩建议', !v3.dayFit);
+  const tight = TX.generateSoloPlan(Object.assign({}, base, { pace: '紧凑' }), { reason: '紧凑' }).plan;
+  ok('改紧凑节奏会重新计算天数与建议', tight.pace === '紧凑' && tight.days.length <= v2.days.length,
+    tight.days.length + ' 天，建议=' + (tight.dayFit ? '有' : '无'));
+}
+
 section('多人房间与版本迭代');
 {
   const c = browserContext();

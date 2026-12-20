@@ -613,3 +613,20 @@ label.field-label .req { color: var(--sun); margin-left: 3px; }
   .leg-options { grid-template-columns: 1fr; }
   .rec-grid { grid-template-columns: 1fr; }
 }
+
+/* ---------- 天数超出的压缩建议 ---------- */
+.day-fit { margin: 0 0 16px; padding: 12px 14px; border-radius: 12px; background: #f4f9ff; border: 1px solid #bcd6f2; font-size: 12.5px; color: #24415f; line-height: 1.65; }
+.day-fit .df-title { font-size: 13px; font-weight: 800; color: #17324d; margin-bottom: 6px; }
+.day-fit .df-line { margin-bottom: 6px; }
+.day-fit .df-opt { margin-top: 6px; }
+.day-fit .df-opt b { color: #17324d; }
+.df-chip { display: inline-block; margin: 2px 4px 2px 0; padding: 1px 8px; border-radius: 999px; background: #fff; border: 1px solid #bcd6f2; color: #24415f; font-size: 12px; }
+.day-fit .btn { margin-left: 4px; vertical-align: middle; }
+.day-fit .df-foot { margin-top: 8px; font-size: 11.5px; color: #5b7691; }
+/* ---------- AI 密钥提示 ---------- */
+.ai-key-hint { margin-top: 7px; font-size: 12px; color: var(--muted); }
+.link-btn { background: none; border: none; padding: 0 2px; color: var(--green-deep); font: inherit; font-weight: 700; cursor: pointer; text-decoration: underline; }
+.ai-presets { margin: 10px 0 12px; padding: 10px 12px; border-radius: 10px; background: var(--green-soft); }
+.ai-presets .ap-title { font-size: 12px; color: var(--green-deep); margin-bottom: 8px; line-height: 1.5; }
+.ai-presets .btn { margin: 0 6px 6px 0; }
+@media (max-width: 600px) { .ai-key-hint { width: 100%; } }

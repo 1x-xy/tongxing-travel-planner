@@ -59,7 +59,7 @@ npm start
 > 如果你的终端设置了 `ELECTRON_RUN_AS_NODE=1`，Electron 会被当成纯 Node 启动。先执行 `env -u ELECTRON_RUN_AS_NODE npm start`，否则会出现「启动后立刻静默退出」。
 
 ```bash
-npm test     # 73 项算法 / 接口 / 结构测试
+npm test     # 82 项算法 / 接口 / 结构测试
 npm run dist # 打包 Windows x64 NSIS 安装程序到 dist/
 ```
 
@@ -127,8 +127,8 @@ screenshots/                界面截图
 打一个与 `package.json` 版本号一致的、`v` 开头的 tag，GitHub Actions 会自动跑测试、打包安装程序并发布到 Release：
 
 ```bash
-git tag v1.0.3
-git push origin v1.0.3
+git tag v1.0.4
+git push origin v1.0.4
 ```
 
 ## 数据与隐私

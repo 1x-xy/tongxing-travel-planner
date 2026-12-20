@@ -403,10 +403,10 @@
     return covered(a, b) || covered(b, a);
   }
   // 站点少于天数时，从本城（同城）/途经城市（跨城）的高分点里补足，保证每天都有安排
-  function fillGapStops(stops, days, base) {
+  function fillGapStops(stops, days, base, blockedNames) {
     var need = days - stops.length;
     if (need <= 0) return stops;
-    var used = {}, cities = [];
+    var used = {}, cities = [], blocked = blockedNames || [];
     stops.forEach(function (s) { used[s.name] = 1; });
     if (base.localMode) {
       cities = [base.city || base.origin.city];
@@ -418,6 +418,7 @@
     var lists = cities.map(function (city) {
       return (D.spotsForCity(city) || []).filter(function (sp) {
         if (sp.type === '枢纽' || used[sp.name]) return false;
+        for (var k = 0; k < blocked.length; k++) if (samePlaceName(blocked[k], sp.name)) return false;
         // 同名/别名点（如「熊猫基地」与「成都大熊猫繁育研究基地」）按坐标或名称去重，避免补出同一个地方
         for (var i = 0; i < stops.length; i++) {
           if (dist(stops[i], sp) < 0.25 || samePlaceName(stops[i].name, sp.name)) return false;
@@ -445,6 +446,53 @@
       s.autoFilled = true;
       return s;
     }));
+  }
+  // 估算给定站点按某节奏需要多少天（与 buildPlan 里的天数推导公式一致）
+  function estimateDays(stops, targetDays, compact, localMode) {
+    var n = stops.length;
+    var stay = stops.reduce(function (a, s) { return a + (s.stay || 2); }, 0);
+    var need = Math.max(1, Math.ceil(n / (localMode ? 4 : 3)));
+    var timeDays = localMode ? Math.max(1, Math.ceil(stay / (compact ? 11 : 9))) : 1;
+    return Math.min(14, Math.max(targetDays, need, timeDays));
+  }
+  // 计划天数被顺路推荐「撑大」时，给出压回目标天数的建议（改紧凑 / 去掉哪些点）
+  function buildDayFit(targetDays, actualDays, stops, pace, localMode) {
+    if (!targetDays || actualDays <= targetDays) return null;
+    function brief(s) { return { name: s.name, stay: s.stay || 2, source: s.source || '', rating: s.rating || 0 }; }
+    var totalStay = Math.round(stops.reduce(function (a, s) { return a + (s.stay || 2); }, 0) * 10) / 10;
+    var compactDays = estimateDays(stops, targetDays, true, localMode);
+    // 优先去「顺路推荐 / 系统补充」的点：停留长、评分低的先去掉
+    var removable = stops.filter(function (s) { return s.source === 'recommend' || s.source === 'autoFill'; })
+      .sort(function (a, b) { return ((b.stay || 2) - (a.stay || 2)) || ((a.rating || 4) - (b.rating || 4)); });
+    var remaining = stops.slice(), removed = [], i;
+    for (i = 0; i < removable.length; i++) {
+      if (estimateDays(remaining, targetDays, pace === '紧凑', localMode) <= targetDays) break;
+      var c1 = removable[i];
+      removed.push(c1);
+      remaining = remaining.filter(function (x) { return x !== c1; });
+    }
+    var daysAfterRec = estimateDays(remaining, targetDays, pace === '紧凑', localMode);
+    // 顺路点全去掉仍超时：再建议去掉自己清单里停留最长的点（只作为最后手段提示）
+    var wishRemoved = [];
+    if (daysAfterRec > targetDays) {
+      var wishPool = remaining.filter(function (s) { return s.source === 'wish' || s.source === 'destination'; })
+        .sort(function (a, b) { return ((b.stay || 2) - (a.stay || 2)) || ((a.rating || 4) - (b.rating || 4)); });
+      for (i = 0; i < wishPool.length; i++) {
+        if (estimateDays(remaining, targetDays, pace === '紧凑', localMode) <= targetDays) break;
+        var c2 = wishPool[i];
+        wishRemoved.push(c2);
+        remaining = remaining.filter(function (x) { return x !== c2; });
+      }
+    }
+    return {
+      targetDays: targetDays, days: actualDays, over: actualDays - targetDays,
+      totalStay: totalStay, avgIfTarget: Math.round(totalStay / targetDays * 10) / 10,
+      pace: pace, compactOk: compactDays <= targetDays, compactDays: compactDays,
+      compactAfterRemoveOk: estimateDays(stops.filter(function (s) { return removed.indexOf(s) < 0; }), targetDays, true, localMode) <= targetDays,
+      removeList: removed.map(brief), daysAfterRemove: daysAfterRec,
+      wishRemoveList: wishRemoved.map(brief),
+      daysAfterWishRemove: estimateDays(remaining, targetDays, pace === '紧凑', localMode)
+    };
   }
   function computeCost(origin, stops, days, members, pace, opts) {
     opts = opts || {};
@@ -892,7 +940,10 @@
     var base = buildBase(roomLike);
     if (!base) return { ok: false, error: '还没有人提交偏好，先填写至少一位成员的信息' };
     var prev = roomLike.plans && roomLike.plans.length ? roomLike.plans[roomLike.plans.length - 1] : null;
-    var inherited = prev ? (prev.acceptedSpots || []).slice() : [];
+    // removeNames：本次明确要剔除的站点（压缩天数时去掉顺路推荐/系统补充用）
+    var removeSet = {};
+    (opts.removeNames || []).forEach(function (n) { removeSet[n] = 1; });
+    var inherited = prev ? (prev.acceptedSpots || []).filter(function (s) { return !removeSet[s.name]; }) : [];
     var newly = [];
     if (opts.acceptedIds && opts.acceptedIds.length) {
       var pool = [];
@@ -902,6 +953,7 @@
       opts.acceptedIds.forEach(function (rid) {
         var hit = pool.filter(function (r) { return r.id === rid; })[0];
         if (!hit) return;
+        if (removeSet[hit.name]) return;
         if (inherited.concat(newly).some(function (s) { return s.name === hit.name; })) return;
         newly.push({
           id: 'st_rec_' + hit.spotId, name: hit.name, city: hit.city, lat: hit.lat, lng: hit.lng,
@@ -914,9 +966,10 @@
     var acceptedSpots = inherited.concat(newly);
     var excluded = {};
     acceptedSpots.forEach(function (s) { excluded[s.name] = 1; });
+    Object.keys(removeSet).forEach(function (n) { excluded[n] = 1; });
     // 统一排序：同城走环线（含时段软约束），跨城走单向串联
     var loop = base.returnToStart;
-    var allStops = base.rawStops.slice();
+    var allStops = base.rawStops.filter(function (s) { return !removeSet[s.name]; });
     acceptedSpots.forEach(function (s) {
       if (!allStops.some(function (x) { return x.name === s.name; })) allStops.push(s);
     });
@@ -931,10 +984,10 @@
     var timeDays = Math.max(1, Math.ceil(totalStay / (pace === '紧凑' ? 11 : 9)));
     var days = Math.min(14, Math.max(Math.round(maxDays), needDays, base.localMode ? timeDays : 1));
     // 点比天数少时先补足，再统一按停留时长均衡分到每天（不再把前两三天塞满、后面留空）
-    var filledCount = 0;
+    var filledCount = 0, blockedNames = Object.keys(removeSet);
     if (stops.length < days) {
       var beforeFill = stops.length;
-      stops = fillGapStops(stops, days, base);
+      stops = fillGapStops(stops, days, base, blockedNames);
       filledCount = stops.length - beforeFill;
       if (filledCount) {
         stops = orderStops(base.origin, stops, {
@@ -953,6 +1006,9 @@
         ' 个（标注「系统补充」），可按需替换');
     }
     dayReason = dayReason.join('；');
+    // 计划天数被顺路推荐撑大时，生成「压回计划天数」的建议（改紧凑 / 去掉哪些点）
+    var targetDays = Math.round(maxDays);
+    var dayFit = buildDayFit(targetDays, days, stops, pace, base.localMode);
     var dayGroups = splitDays(stops, days, pace);
     var legs = buildLegs(base.origin, stops, base.members, {
       localMode: base.localMode, loop: loop, dayGroups: dayGroups
@@ -977,7 +1033,7 @@
       stops: stops, days: dayGroups, cost: cost, legs: legs, cityGuides: guides,
       travelMinutes: travelMinutes,
       tripType: base.tripType, localMode: base.localMode,
-      returnToStart: loop, city: base.city, dayReason: dayReason,
+      returnToStart: loop, city: base.city, dayReason: dayReason, dayFit: dayFit,
       acceptedSpots: acceptedSpots, recommendations: recs,
       dismissed: opts.dismissed || false, pace: pace, mode: cost.mode
     };
