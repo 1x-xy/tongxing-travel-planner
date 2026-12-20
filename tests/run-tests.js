@@ -282,6 +282,22 @@ section('预算驱动的目的地推荐');
   const tight = TX.recommendDestinations({ totalBudget: 3000, people: 2, days: 3, cities: ['三亚', '成都'] });
   ok('低预算给出超支提示', tight.ok && tight.plan.overBudgetCities.length > 0,
     '超支城市：' + tight.plan.overBudgetCities.join('、'));
+
+  // 首选不再固定成都：出发地要影响排序，景点数量不能碾压
+  const pool = ['北京', '上海', '成都', '杭州', '西安'];
+  const fromBJ = TX.recommendDestinations({ totalBudget: 12000, people: 2, days: 5, originCity: '北京', cities: pool });
+  ok('首选随出发地变化（北京出发选北京）', fromBJ.plan.cities[0].city === '北京',
+    fromBJ.plan.cities.map((x) => x.city + '(' + x.score + ')').join(' > '));
+  const fromSH = TX.recommendDestinations({ totalBudget: 12000, people: 2, days: 5, originCity: '上海', cities: pool });
+  ok('首选随出发地变化（上海出发选上海）', fromSH.plan.cities[0].city === '上海',
+    fromSH.plan.cities.map((x) => x.city + '(' + x.score + ')').join(' > '));
+  const noOrigin = TX.recommendDestinations({ totalBudget: 12000, people: 2, days: 5, cities: pool });
+  ok('不填出发地时首选不再固定成都', noOrigin.plan.cities[0].city !== '成都',
+    noOrigin.plan.cities.map((x) => x.city + '(' + x.score + ')').join(' > '));
+  ok('每城带匹配分', fromBJ.plan.cities.every((x) => typeof x.score === 'number' && x.score > 0));
+  ok('推荐理由说明与出发地关系', fromBJ.plan.cities.every((x) => x.city === '北京' ? /免城际/.test(x.reason) : /km/.test(x.reason)));
+  const sameBudget = TX.recommendDestinations({ totalBudget: 12000, people: 2, days: 5, originCity: '成都', cities: ['北京', '上海', '成都', '杭州', '西安'] });
+  ok('成都出发时首选成都并说明免城际', sameBudget.plan.cities[0].city === '成都' && /免城际/.test(sameBudget.plan.cities[0].reason));
 }
 
 async function amapTests() {

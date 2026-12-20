@@ -1123,6 +1123,7 @@
 
     var perPersonCap = Math.round(total / people);
     var origin = D.findCity(originCity);
+    var interestCount = Math.max(1, interests.length);
     var profiles = candidates.map(function (c) {
       var p = cityProfile(c, days, interests);
       var interKm = origin ? dist(origin, p) : 0;
@@ -1130,13 +1131,24 @@
       var onSite = p.perDay * days;
       var est = onSite + rail;
       var fit = perPersonCap > 0 ? Math.min(2, perPersonCap / Math.max(1, est)) : 0;
-      var value = p.heat * 2 + p.interestHits * 0.4 + p.spotCount * 0.1;
+      // 评分拆解：热度 + 丰富度（封顶，避免景点多的城市靠数量碾压）+ 口味匹配率（比例制）+ 同城出发 + 预算宽裕度 - 城际交通惩罚
+      var heatScore = p.heat * 2;
+      var varietyScore = Math.min(6, p.spotCount) * 0.15;
+      var matchRate = p.spotCount && interests.length
+        ? Math.min(1, p.interestHits / (p.spotCount * interestCount)) : 0;
+      var tasteScore = matchRate * 4;
+      var nearScore = origin && c === origin.name ? 1.2 : 0;
+      var travelPenalty = origin ? Math.min(3, rail / 700) : 0;
+      var spareScore = fit > 1 ? Math.min(1.5, (fit - 1) * 1.2) : 0;
+      var value = heatScore + varietyScore + tasteScore + nearScore - travelPenalty + spareScore;
       return {
         city: c, perDay: p.perDay, hotel: p.hotel, onSite: onSite, interKm: Math.round(interKm), rail: rail,
         estimate: est, affordable: est <= perPersonCap, fit: fit, value: value,
+        matchRate: matchRate, score: Math.round(value * 100) / 100,
         highlights: p.highlights, spotCount: p.spotCount, interestHits: p.interestHits,
         reason: (est <= perPersonCap ? '预算内可覆盖' : '略超人均上限') + ' · ' + p.highlights.slice(0, 2).join('、') +
-          (p.interestHits ? ' · 合你选的口味' : '')
+          (p.interestHits ? ' · 合你选的口味' : '') +
+          (origin ? (c === origin.name ? ' · 就在出发地，免城际交通' : ' · 距' + origin.name + '约 ' + Math.round(interKm) + ' km') : '')
       };
     });
     profiles.sort(function (a, b) {
