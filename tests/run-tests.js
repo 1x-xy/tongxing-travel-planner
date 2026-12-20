@@ -235,6 +235,7 @@ section('桌面应用结构');
   ok('数据库含 rooms/members/plans/ai_runs 四张业务表', ['CREATE TABLE IF NOT EXISTS rooms', 'CREATE TABLE IF NOT EXISTS members', 'CREATE TABLE IF NOT EXISTS plans', 'CREATE TABLE IF NOT EXISTS ai_runs'].every((s) => db.includes(s)));
   ok('页面提供 AI 设置入口', /data-action="ai-settings"/.test(index));
   ok('方案区提供 AI 解读入口', /data-action="ai-generate"/.test(app));
+  ok('DeepSeek 预设与当前官方模型一致', /data-base="https:\/\/api\.deepseek\.com"[^>]*data-model="deepseek-flash"/.test(app));
   ok('Electron Builder 配置 Windows NSIS 安装包', /nsis/.test(JSON.stringify(pkg.build)));
   ok('提供 start/test/dist 脚本', ['start', 'test', 'dist'].every((k) => pkg.scripts[k]));
 }

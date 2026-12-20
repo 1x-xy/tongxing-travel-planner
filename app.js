@@ -1384,14 +1384,14 @@
     showModal('<h3>AI 服务设置</h3>' +
       '<p class="m-sub">支持 OpenAI 兼容的 chat completions 接口。' + (IS_WEB ? '密钥只存在你自己的浏览器里，每次请求由浏览器直接发往你填写的服务地址；接口需要允许网页跨域调用。' : '密钥写入本机 SQLite，由主进程保存与调用，不会下发到页面或其他成员。') + '</p>' +
       '<div class="ai-presets"><div class="ap-title">常见服务商（点一下自动填入接口地址和模型，再粘你自己的密钥）</div>' +
-      '<button type="button" class="btn btn-ghost btn-sm" data-action="ai-preset" data-base="https://api.deepseek.com/v1" data-model="deepseek-chat" data-name="DeepSeek">DeepSeek</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="ai-preset" data-base="https://api.deepseek.com" data-model="deepseek-flash" data-name="DeepSeek">DeepSeek</button>' +
       '<button type="button" class="btn btn-ghost btn-sm" data-action="ai-preset" data-base="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-plus" data-name="通义千问">通义千问</button>' +
       '<button type="button" class="btn btn-ghost btn-sm" data-action="ai-preset" data-base="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4-flash" data-name="智谱 GLM">智谱 GLM</button>' +
       '<button type="button" class="btn btn-ghost btn-sm" data-action="ai-preset" data-base="https://api.openai.com/v1" data-model="gpt-4o-mini" data-name="OpenAI">OpenAI</button></div>' +
       '<div class="form-row"><label class="field-label">接口根地址</label>' +
-      '<input class="input" id="ai-base-url" value="' + esc(s.baseUrl || '') + '" placeholder="https://api.deepseek.com/v1"></div>' +
+      '<input class="input" id="ai-base-url" value="' + esc(s.baseUrl || '') + '" placeholder="https://api.deepseek.com"></div>' +
       '<div class="form-row"><label class="field-label">模型名称</label>' +
-      '<input class="input" id="ai-model" value="' + esc(s.model || '') + '" placeholder="deepseek-chat"></div>' +
+      '<input class="input" id="ai-model" value="' + esc(s.model || '') + '" placeholder="deepseek-flash"></div>' +
       '<div class="form-row"><label class="field-label">API 密钥 <span class="tiny muted" style="font-weight:400">（在服务商控制台申请的 Key，不是登录密码）</span></label>' +
       '<input class="input" id="ai-api-key" type="password" value="' + esc(s.apiKey || '') + '" placeholder="sk-...（DeepSeek 等以 sk- 开头）" autocomplete="off"></div>' +
       '<div class="hint">切换服务商后建议点「测试连接」。测试与正式解读都会在本地留下调用记录（不含密钥）。未配置或断网时，路线仍可正常生成，只是不出 AI 文字解读。</div>' +
@@ -1408,7 +1408,7 @@
       '<div class="help-list">' +
       '<div><span class="h-num">1</span><span><b>为什么应用不内置 AI 密钥</b>AI 调用按 token 计费并绑定个人账户，公共 Key 会被刷爆或随时失效，所以只保留「本人填本人的 Key」，并只保存在本机（SQLite，加密存储）。</span></div>' +
       '<div><span class="h-num">2</span><span><b>怎么申请（以 DeepSeek 为例）</b>打开 <code>platform.deepseek.com</code> → 注册登录 → 左侧「API keys」→ 创建 API key → 立即复制 <code>sk-...</code>（只显示一次）→ 在「充值」里充少量余额。</span></div>' +
-      '<div><span class="h-num">3</span><span><b>在应用里怎么填</b>点右上角「AI 设置」→ 点一下「DeepSeek」自动填好接口地址 <code>https://api.deepseek.com/v1</code> 和模型 <code>deepseek-chat</code> → 粘贴你的密钥 → 点「测试连接」→ 保存。回来再点「生成 AI 解读」就行。</span></div>' +
+      '<div><span class="h-num">3</span><span><b>在应用里怎么填</b>点右上角「AI 设置」→ 点一下「DeepSeek」自动填好接口地址 <code>https://api.deepseek.com</code> 和模型 <code>deepseek-flash</code> → 粘贴你的密钥 → 点「测试连接」→ 保存。回来再点「生成 AI 解读」就行。</span></div>' +
       '<div><span class="h-num">4</span><span><b>不配也能正常用</b>路线、顺序、交通、费用、周边店铺、顺路推荐都不依赖 AI；AI 只负责把已生成的路线讲成「每天怎么玩、吃什么、怎么取舍」的文字解读。</span></div>' +
       '</div>' +
       '<div class="m-actions"><button class="btn btn-ghost" data-action="close-modal">稍后再说</button>' +
