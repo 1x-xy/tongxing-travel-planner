@@ -1,6 +1,6 @@
 {
   "name": "tongxing-travel-planner",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "同行 · 同城打卡与跨城旅行路线规划桌面应用",
   "main": "main.js",
   "author": "ZhuanZ",
@@ -31,6 +31,7 @@
       "ai.js",
       "amap.js",
       "amap-default.js",
+      "web-adapter.js",
       "assets/**/*"
     ],
     "win": {

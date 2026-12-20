@@ -12,7 +12,7 @@
   var state = {
     view: 'home', roomCode: null, drafts: {}, selected: {},
     activeTab: 'timeline', viewingVersion: null, recFilter: 'all', bulkWish: null,
-    aiLoading: false, aiError: '', aiNotice: '',
+    generating: false, generatingLabel: '', genError: null, aiNotice: '',
     map: null, mapLoading: false, mapFailed: false, mapDone: false,
     budget: { totalBudget: 12000, people: 2, days: 5, originCity: '', cities: ['成都', '杭州', '西安'], interests: [] },
     budgetResult: null,
@@ -205,7 +205,7 @@
       }))
       .concat(['', '估算合计 ' + money(p.spent), '※ 费用为规则估算，出行前请以实时价格为准。']).join('\n');
   }
-  function applyBudgetResult() {
+  async function applyBudgetResult() {
     var r = state.budgetResult;
     if (!r || !r.ok || !r.plan.cities.length) { toast('请先生成推荐结果', true); return; }
     var p = r.plan;
@@ -235,14 +235,16 @@
     state.selected = {};
     state.activeTab = 'timeline';
     state.recFilter = 'all';
-    state.aiError = ''; state.aiNotice = '';
-
-    var res = TX.generateSoloPlan(state.drafts.solo, { reason: '按预算推荐生成路线' });
+    state.genError = null; state.aiNotice = '';
     render();
-    if (!res.ok) { toast(res.error || '生成路线失败，请检查表单', true); return; }
-    state.drafts.solo = seedForm(TX.store().solo.form || state.drafts.solo, '我');
-    toast('已按预算推荐生成 V' + res.plan.version + ' 完整路线');
-    enrichNearbyWithAmap(res.plan, 'solo');
+    var res = await runPlanFlow('solo', {
+      reason: '按预算推荐生成路线（AI 规划）',
+      successText: function (plan) { return '已按预算推荐，由 AI 规划生成 V' + plan.version + ' 完整路线'; }
+    });
+    if (res && res.ok) {
+      state.drafts.solo = seedForm(TX.store().solo.form || state.drafts.solo, '我');
+      render();
+    }
   }
 
   /* ---------- 首页 ---------- */
@@ -388,7 +390,7 @@
           '<button class="btn btn-sun btn-sm" data-action="apply-bulk" data-form-key="' + esc(key) + '">加入清单</button>'
         : '',
       '  <div class="hint">' + (local
-        ? '景点、打卡点、想吃的店都能填；系统会自动排出先后顺序和每段的走法。'
+        ? '景点、打卡点、想吃的店都能填；AI 会排出先后顺序、每天怎么分和每站的玩法。'
         : '没想好也没关系，生成后会给你几个顺路的建议。') + '</div>',
       '</div>',
       '<div class="form-grid">',
@@ -397,7 +399,7 @@
       '  <div class="form-row"><label class="field-label">计划天数</label>',
       '    <input class="input" type="number" min="1" max="14" data-field="days" data-form-key="' + esc(key) + '" value="' + esc(f.days) + '"></div>',
       '</div>',
-      local ? '<div class="hint">点太多一天走不完时，会按停留时长自动拆成几天，每天各自从起点出发并回到起点。</div>' : '',
+      local ? '<div class="hint">点太多一天走不完时，AI 会按停留时长与片区均衡拆成几天，每天各自从起点出发并回到起点。</div>' : '',
       '<div class="form-row"><label class="field-label">感兴趣的类型 <span class="tiny muted" style="font-weight:400">（用于顺路推荐）</span></label>',
       '  <div class="interest-grid">' + interests + '</div></div>',
       '<div class="form-grid">',
@@ -429,13 +431,15 @@
       '      <div class="section-title"><h3>我的出行偏好</h3><span class="sub">单人</span></div>',
       formHTML(d.form, d.key, { roomMode: false }),
       '      <div class="divider"></div>',
-      '      <button class="btn btn-primary btn-block btn-lg" data-action="generate" data-target="solo">' +
-      (plans.length ? '重新生成路线' : '生成旅行路线') + ' <span class="ic">→</span></button>',
+      state.generating
+        ? '<button class="btn btn-primary btn-block btn-lg" disabled>🤖 AI 正在规划行程…</button>'
+        : '<button class="btn btn-primary btn-block btn-lg" data-action="generate" data-target="solo">' +
+          (plans.length ? '让 AI 重新规划路线' : '生成旅行路线（AI 规划）') + ' <span class="ic">→</span></button>',
       plans.length ? '<button class="btn btn-ghost btn-sm btn-block" style="margin-top:9px" data-action="reset-solo">清空并重来</button>' : '',
       '    </div>',
       '  </div>',
       '  <div class="right-col">',
-      current ? renderPlanArea(current, plans, 'solo', [{ id: 'solo', name: d.form.name || '我' }]) : renderEmpty(false),
+      renderPlanArea(current, plans, 'solo', [{ id: 'solo', name: d.form.name || '我' }]),
       '  </div>',
       '</div>'
     ].join('');
@@ -465,7 +469,7 @@
         '<div class="m-sub">' + esc(sub) + '</div></div>' +
         '<div class="m-state">' + (m.submittedAt ? '<span class="chip">已提交</span>' : '<span class="chip gray">待填写</span>') + '</div></div>';
     }).join('');
-    var btnLabel = !plans.length ? '生成路线方案' : (need ? '更新方案（含新成员）' : '重新生成方案');
+    var btnLabel = !plans.length ? '生成路线方案（AI 规划）' : (need ? '更新方案（含新成员）' : '让 AI 重新规划方案');
 
     app.innerHTML = [
       '<div class="page-head">',
@@ -504,13 +508,15 @@
       formHTML(d.form, d.key, { roomMode: true }),
       '      <div class="divider"></div>',
       '      <button class="btn btn-soft btn-block" data-action="save-form">保存我的偏好</button>',
-      '      <button class="btn btn-primary btn-block btn-lg" style="margin-top:9px" data-action="generate" data-target="room">' +
-      btnLabel + ' <span class="ic">→</span></button>',
+      (state.generating
+        ? '<button class="btn btn-primary btn-block btn-lg" style="margin-top:9px" disabled>🤖 AI 正在规划行程…</button>'
+        : '<button class="btn btn-primary btn-block btn-lg" style="margin-top:9px" data-action="generate" data-target="room">' +
+          btnLabel + ' <span class="ic">→</span></button>'),
       '      <div class="hint">生成时会自动保存你当前填写的内容，方案会合并房间里所有已提交成员的目的地。</div>',
       '    </div>',
       '  </div>',
       '  <div class="right-col">',
-      current ? renderPlanArea(current, plans, room.code, room.members) : renderEmpty(true),
+      renderPlanArea(current, plans, room.code, room.members),
       '  </div>',
       '</div>'
     ].join('');
@@ -524,16 +530,40 @@
   }
   function renderEmpty(isRoom) {
     return '<div class="card"><div class="empty-state">' +
-      '<div class="es-icon">🗺️</div><h3>还没有路线方案</h3>' +
-      '<p>' + (isRoom ? '房间里只要有人提交了偏好，就可以先生成 V1。后面进来的同伴会让方案继续迭代。' :
-        '把左边的表填好，点「生成旅行路线」，就能看到按天排好的行程和顺路推荐。') + '</p>' +
-      '<button class="btn btn-primary" data-action="generate" data-target="' + (isRoom ? 'room' : 'solo') + '">现在生成 →</button>' +
+      '<div class="es-icon">🤖</div><h3>还没有 AI 规划的路线</h3>' +
+      '<p>' + (isRoom ? '房间里只要有人提交了偏好，点「生成路线方案」，AI 会综合所有人填的目的地、天数、预算和口味，决定去哪些点、先去哪、每天怎么分。' :
+        '把左边的表填好，点「生成旅行路线」，AI 会决定去哪些点、先去哪、每天怎么分，并写出每站玩法；交通与费用由程序按坐标核算。') + '</p>' +
+      '<div class="ai-key-hint">AI 规划是生成路线的核心步骤：先在顶部「AI 设置」填你自己的 AI 密钥才能开始。</div>' +
+      '<button class="btn btn-primary" data-action="generate" data-target="' + (isRoom ? 'room' : 'solo') + '">用 AI 规划路线 →</button>' +
       '</div></div>';
+  }
+
+  function renderAIErrorCard(target) {
+    var e = state.genError;
+    if (!e) return '';
+    var isKey = isKeyError(e.code);
+    return '<div class="card ai-card ai-fail-card"><div class="card" style="border:0;box-shadow:none;padding:0;margin:0"><div class="ai-empty error">' +
+      '<div class="es-icon">⚠️</div><div><b>AI 路线规划没有完成</b>' +
+      '<p>' + esc(e.message || '未知错误') + '</p>' +
+      '<p class="tiny">' + (isKey
+        ? 'AI 是路线的核心规划引擎：没有可用密钥就无法生成新路线。已填写的表单与已有方案都保留。'
+        : 'AI 没有返回可用行程，所以没有生成新路线，也不会用固定规则悄悄替代。已填写的表单与已有方案都保留。') + '</p></div>' +
+      '<div class="ai-actions"><button class="btn btn-primary btn-sm" data-action="generate" data-target="' + esc(target) + '">重试 AI 规划</button>' +
+      '<button class="btn btn-ghost btn-sm" data-action="ai-settings">' + (isKey ? '去填 AI 密钥' : '检查 AI 设置') + '</button></div></div></div></div>';
   }
 
   /* ---------- 方案区 ---------- */
   function renderPlanArea(plan, plans, target, members) {
-    return renderPlanCard(plan, target, members) +
+    var head = '';
+    if (state.generating) {
+      head = '<div class="card ai-card"><div class="ai-empty loading"><div class="ai-spin"></div><div><b>AI 正在规划这条路线…</b>' +
+        '<p>' + esc(state.generatingLabel || '正在综合清单、候选地点、距离、天数与预算，决定去哪些点、先去哪、每天怎么分，并写出每站玩法。') + '</p>' +
+        '<p class="tiny">AI 规划是核心步骤；完成后程序会按坐标核算每段交通与费用，并生成一个新版本。</p></div></div></div>';
+    } else if (state.genError) {
+      head = renderAIErrorCard(target);
+    }
+    if (!plan) return head || renderEmpty(target !== 'solo');
+    return head + renderPlanCard(plan, target, members) +
       renderAICard(plan) +
       renderTransportCard(plan) +
       renderRecCard(plan, target) +
@@ -541,11 +571,11 @@
       renderVersionCard(plans, target) +
       renderDiffCard(plan);
   }
-  /* ---------- AI 行程解读 ---------- */
+  /* ---------- AI 行程规划与解读 ---------- */
   function renderAICard(plan) {
     var ai = plan.aiInsight;
-    var title = '<div class="section-title"><h3>🤖 AI 行程解读</h3>' +
-      '<span class="sub">' + (ai ? esc(ai.model || 'AI') + ' · ' + ts(ai.generatedAt) : '核心能力') + '</span></div>';
+    var title = '<div class="section-title"><h3>🤖 AI 行程规划与解读</h3>' +
+      '<span class="sub">' + (ai ? esc(ai.model || 'AI') + ' · ' + ts(ai.generatedAt) + ' · 由 AI 决定顺序与分天' : '核心规划能力') + '</span></div>';
     if (ai) {
       var rhythm = (ai.dayRhythm || []).map(function (d) {
         return '<div class="ai-day"><b>' + esc(d.day || '') + '</b><span>' + esc(d.text || '') + '</span></div>';
@@ -567,30 +597,19 @@
         (rhythm ? '<div class="ai-block"><h4>每天怎么玩</h4>' + rhythm + '</div>' : '') +
         (tips ? '<div class="ai-block"><h4>站点玩法与衔接</h4><div class="ai-tips">' + tips + '</div></div>' : '') +
         (advice ? '<div class="ai-block"><h4>可执行建议</h4>' + advice + '</div>' : '') +
-        '<div class="ai-foot"><span>内容由 AI 基于本方案生成，地点与数值均取自已确定路线。</span>' +
-        '<button class="btn btn-ghost btn-sm" data-action="ai-generate">重新解读</button></div></div>';
+        '<div class="ai-foot"><span>顺序、分天与站点取舍由 AI 规划；交通里程与费用由程序按坐标核算。</span>' +
+        '<button class="btn btn-ghost btn-sm" data-action="generate">让 AI 重新规划</button></div></div>';
     }
-    var inner;
-    if (state.aiLoading) {
-      inner = '<div class="ai-empty loading"><div class="ai-spin"></div><div><b>AI 正在解读这条路线…</b>' +
-        '<p>正在判断每天的节奏、站点衔接和预算取舍，不会改动已生成的路线顺序。</p></div></div>';
-    } else if (state.aiError) {
-      inner = '<div class="ai-empty error"><div class="es-icon">⚠️</div><div><b>AI 解读失败</b>' +
-        '<p>' + esc(state.aiError) + '</p><p class="tiny">已生成的路线未受影响，输入内容也已保留。</p></div>' +
-        '<div class="ai-actions"><button class="btn btn-primary btn-sm" data-action="ai-generate">重试</button>' +
-        '<button class="btn btn-ghost btn-sm" data-action="ai-settings">检查 AI 设置</button></div></div>';
-    } else {
-      inner = '<div class="ai-empty"><div class="es-icon">✨</div><div><b>让 AI 把这条路线讲明白</b>' +
-        '<p>生成每天的游玩节奏、每站建议做什么、推荐怎么取舍和同行协调建议。地点与费用仍以已生成的路线为准。</p>' +
-        '<div class="ai-key-hint">需要你自己的 AI 密钥（如 DeepSeek）才能调用：<button class="link-btn" data-action="ai-settings">去填 AI 密钥</button></div></div>' +
-        '<button class="btn btn-primary btn-sm" data-action="ai-generate">生成 AI 解读</button></div>';
-    }
+    // 旧版本用规则生成的方案没有 AI 规划内容：不假装是 AI 生成，引导重新规划
     return '<div class="card ai-card">' + title +
-      (state.aiNotice ? '<div class="ai-notice">' + esc(state.aiNotice) + '</div>' : '') + inner + '</div>';
+      (state.aiNotice ? '<div class="ai-notice">' + esc(state.aiNotice) + '</div>' : '') +
+      '<div class="ai-empty"><div class="es-icon">🤖</div><div><b>这个版本没有经过 AI 规划</b>' +
+      '<p>它是旧版本用固定规则生成的。当前版本生成路线必须由 AI 决定顺序、分天与站点取舍，点下面按钮让 AI 重新规划出一个新版本；旧版本仍可在「方案版本」里回看。</p></div>' +
+      '<button class="btn btn-primary btn-sm" data-action="generate">让 AI 重新规划</button></div></div>';
   }
 
   function sourceLabel(s) {
-    return { origin: '出发', destination: '目的地', wish: '想去的地方', recommend: '顺路推荐', autoFill: '系统补充' }[s.source] || '站点';
+    return { origin: '出发', destination: '目的地', wish: '想去的地方', recommend: '顺路推荐', autoFill: 'AI 补充' }[s.source] || '站点';
   }
   function ownerNames(s, members) {
     if (!s.ownerIds || !s.ownerIds.length) return '';
@@ -834,7 +853,7 @@
       : '机动日 · 自由活动或补给休息';
     var originDesc = plan.localMode
       ? '本次游玩的起点' + (plan.returnToStart ? '，走完一圈会回到这里' : '，行程在最后一站结束') +
-        '；按停留时长与地理位置排出先后顺序'
+        '；由 AI 按停留时长与地理位置排出先后顺序'
       : '第一站从这里开始，按地理顺序串联所有人的目的地';
     var head = '<div class="stop-list" style="margin-bottom:16px"><div class="stop-item origin">' +
       '<div class="stop-num">起</div><div class="stop-body"><div class="st-name">从 ' + esc(origin.name) + ' 出发' +
@@ -846,9 +865,11 @@
     return '<div class="timeline">' + head + plan.days.map(function (day) {
       var hours = day.stops.reduce(function (a, s) { return a + (s.stay || 2); }, 0);
       return '<div class="day-block"><div class="day-head"><span class="day-badge">Day ' + day.day + '</span>' +
+        (day.theme ? '<span class="chip sun">' + esc(day.theme) + '</span>' : '') +
         '<span class="d-note">' + day.stops.length + ' 个站点 · 约 ' + Math.round(hours) + ' 小时游玩' +
         (day.startAt ? ' · ' + esc(day.startAt) + ' 出发' : '') +
         (day.returnAt ? ' · ' + esc(day.returnAt) + ' 回到起点' : '') + '</span></div>' +
+        (day.note ? '<div class="day-ai-note">🤖 ' + esc(day.note) + '</div>' : '') +
         '<div class="stop-list">' + (day.stops.length ? day.stops.map(function (s, i) {
           return '<div class="stop-item ' + (s.source === 'recommend' ? 'rec' : '') + '">' +
             '<div class="stop-num">' + (i + 1) + '</div>' +
@@ -1145,70 +1166,102 @@
     if (!room) return { plan: null, target: 'room' };
     return { plan: pickVersion(room.plans, room.code), target: room.code };
   }
-  function doGenerate() {
-    var f, r;
-    if (state.view === 'solo') {
-      var d = soloDraft();
-      f = TX.normalizeForm(d.form);
-      if (!f.origin || !f.destination) { toast(f.tripType === '同城打卡' ? '请先填写游玩起点和要玩的城市' : '请先填写出发地和目的地', true); return; }
-      r = TX.generateSoloPlan(f, { reason: TX.store().solo.plans.length ? '重新生成路线' : '生成路线' });
-    } else {
-      var room = TX.getRoom(state.roomCode);
-      if (!room) return;
-      var rd = roomDraft(room);
-      f = TX.normalizeForm(rd.form);
-      if (!f.origin || !f.destination) { toast(f.tripType === '同城打卡' ? '请先填写你的游玩起点和要玩的城市' : '请先填写你自己的出发地和目的地', true); return; }
-      var hasPlans = room.plans.length > 0;
-      var hadUpdate = hasPlans ? TX.needsUpdate(room) : false;
-      TX.submitForm(room.code, f);
-      r = TX.generateRoomPlan(room.code, {
-        reason: !hasPlans ? '首次生成方案' : (hadUpdate ? '成员更新 · 方案迭代' : '重新生成方案')
-      });
-    }
-    if (!r.ok) { toast(r.error, true); return; }
-    state.viewingVersion = null;
-    state.selected = {};
-    state.activeTab = 'timeline';
-    state.recFilter = 'all';
-    state.aiError = ''; state.aiNotice = '';
-    render();
-    toast('V' + r.plan.version + ' 方案已生成，路线、交通与推荐都准备好了');
-    enrichNearbyWithAmap(r.plan, state.view);
+  function isKeyError(code) {
+    return /NO_KEY|HTTP_401|HTTP_403|BAD_URL/.test(String(code || ''));
   }
 
-  function runAIInsight() {
-    if (!window.txDesktop || !window.txDesktop.aiGenerate) {
-      toast('请在桌面版中使用 AI 解读', true); return;
+  // 核心生成流程：收集表单 → 生成规划简报 → 调 AI 决策（失败自动带反馈重试 1 次）→ 校验并核算 → 写入新版本
+  // 没有可用 AI 时不生成路线、不调用任何本地排法替代；已填写的表单与历史版本原样保留
+  async function runPlanFlow(target, opts) {
+    opts = opts || {};
+    if (state.generating) { toast('AI 正在规划上一条路线，请稍候'); return { ok: false, busy: true }; }
+    var form, room = null, roomLike, reason = opts.reason || '';
+    if (target === 'solo') {
+      form = TX.normalizeForm(soloDraft().form);
+      if (!form.origin || !form.destination) {
+        toast(form.tripType === '同城打卡' ? '请先填写游玩起点和要玩的城市' : '请先填写出发地和目的地', true); return { ok: false };
+      }
+      if (form.tripType === '同城打卡' && !form.wishes.length) { toast('同城打卡请至少填一个想去的地方', true); return { ok: false }; }
+      roomLike = {
+        members: [{ id: 'solo', name: form.name || '我', submittedAt: 1, form: form }],
+        plans: TX.store().solo.plans, currentVersion: TX.store().solo.plans.length
+      };
+      if (!reason) reason = TX.store().solo.plans.length ? 'AI 重新规划路线' : 'AI 规划生成路线';
+    } else {
+      room = TX.getRoom(state.roomCode);
+      if (!room) { toast('房间不存在', true); return { ok: false }; }
+      var rd = roomDraft(room);
+      form = TX.normalizeForm(rd.form);
+      if (!form.origin || !form.destination) {
+        toast(form.tripType === '同城打卡' ? '请先填写你的游玩起点和要玩的城市' : '请先填写你自己的出发地和目的地', true); return { ok: false };
+      }
+      if (form.tripType === '同城打卡' && !form.wishes.length) { toast('同城打卡请至少填一个想去的地方', true); return { ok: false }; }
+      var hasPlans = room.plans.length > 0;
+      var hadUpdate = hasPlans ? TX.needsUpdate(room) : false;
+      var sub = TX.submitForm(room.code, form);
+      if (!sub.ok) { toast(sub.error, true); return { ok: false }; }
+      room = TX.getRoom(room.code);
+      roomLike = room;
+      if (!reason) reason = !hasPlans ? 'AI 首次生成方案' : (hadUpdate ? '成员更新 · AI 方案迭代' : 'AI 重新规划方案');
     }
-    var cp = currentPlan();
-    if (!cp.plan) { toast('请先生成一条路线', true); return; }
-    if (state.aiLoading) return;
-    // 先看有没有填 AI 密钥：没填就直接打开说明（讲清 AI 密钥是什么、怎么申请），不再只报一句看不懂的错
-    var check = window.txDesktop.getSettings ? window.txDesktop.getSettings() : Promise.resolve(null);
-    Promise.resolve(check).then(function (s) {
-      if (s && !String(s.apiKey || '').trim()) { openAIHelp(); return; }
-      state.aiLoading = true; state.aiError = ''; state.aiNotice = ''; render();
-      return window.txDesktop.aiGenerate({
-        mode: cp.target === 'solo' ? 'solo' : 'room',
-        plan: cp.plan
-      }).then(function (insight) {
-        cp.plan.aiInsight = insight;
-        TX.save();
-        state.aiNotice = '';
-        render();
-        toast('AI 解读已生成并保存到当前版本');
-      }).catch(function (err) {
-        var msg = String(err && err.message || err || '未知错误');
-        state.aiError = msg;
-        render();
-        toast('AI 解读失败：' + msg, true);
-        if (/尚未配置|NO_KEY|缺少.*密钥/.test(msg)) openAIHelp();
-      }).finally(function () {
-        state.aiLoading = false; render();
-      });
-    }).catch(function (e) {
-      toast('读取 AI 设置失败：' + String(e && e.message || e), true);
+    var prep = TX.preparePlanBrief(roomLike, {
+      mode: target === 'solo' ? 'solo' : 'room',
+      acceptedIds: opts.acceptedIds || [], removeNames: opts.removeNames || []
     });
+    if (!prep.ok) { toast(prep.error, true); return { ok: false }; }
+    var bridge = window.txDesktop;
+    if (!bridge || !bridge.aiPlan) {
+      state.genError = { code: 'NO_BRIDGE', message: '当前环境不支持 AI 规划，请使用桌面版或更新到最新版本' };
+      render(); toast(state.genError.message, true); return { ok: false };
+    }
+    state.generating = true; state.generatingLabel = ''; state.genError = null; state.aiNotice = '';
+    render();
+    var lastErr = '', lastCode = '', result = null;
+    try {
+      for (var attempt = 0; attempt < 2 && !result; attempt++) {
+        var brief = prep.brief;
+        if (attempt > 0) {
+          brief = Object.assign({}, prep.brief, {
+            retryHint: '上一次输出未通过校验：' + lastErr + '。请重新输出完整 JSON：所有 required 地点恰好出现一次，只使用 candidates 里的 name，天数优先等于 targetDays（确认排不下才增加），每天停留时长不超过 dayCapHours。'
+          });
+        }
+        var resp;
+        try { resp = await bridge.aiPlan(brief); }
+        catch (e) { resp = { ok: false, code: 'APP_ERROR', message: String((e && e.message) || e) }; }
+        if (!resp || !resp.ok) {
+          lastErr = (resp && resp.message) || 'AI 规划失败';
+          lastCode = (resp && resp.code) || 'AI_ERROR';
+          if (isKeyError(lastCode) || lastCode === 'NETWORK' || lastCode === 'HTTP_429') break;
+          continue;
+        }
+        var res = target === 'solo'
+          ? TX.generateSoloPlan(form, Object.assign({}, opts, { aiDecision: resp.decision, reason: reason }))
+          : TX.generateRoomPlan(room.code, Object.assign({}, opts, { aiDecision: resp.decision, reason: reason }));
+        if (res && res.ok) { result = res; break; }
+        lastErr = (res && res.error) || 'AI 返回的行程未通过校验';
+        lastCode = (res && res.code) || 'AI_INVALID';
+      }
+    } catch (e) {
+      lastErr = String((e && e.message) || e); lastCode = 'APP_ERROR';
+    }
+    state.generating = false;
+    if (result) {
+      state.genError = null; state.viewingVersion = null; state.selected = {};
+      state.activeTab = 'timeline'; state.recFilter = 'all';
+      render();
+      toast(opts.successText ? opts.successText(result.plan) : ('V' + result.plan.version + ' 已由 AI 规划完成，路线、交通与推荐都准备好了'));
+      enrichNearbyWithAmap(result.plan, state.view);
+      return result;
+    }
+    state.genError = { code: lastCode, message: lastErr || 'AI 规划失败，请重试' };
+    render();
+    toast('AI 规划失败：' + state.genError.message, true);
+    if (isKeyError(lastCode)) openAIHelp();
+    return { ok: false, code: lastCode, error: state.genError.message };
+  }
+
+  function doGenerate() {
+    return runPlanFlow(state.view === 'solo' ? 'solo' : 'room', {});
   }
 
   /* ---------- 高德数据源设置 ---------- */
@@ -1236,7 +1289,7 @@
       '<div>5. 复制生成的 32 位 Key 粘到上面，点「测试连接」再「保存设置」。</div>' +
       '</div>' +
       '<div class="hint">额度提醒：个人认证开发者的「周边/关键字搜索」约 100 次/日，一个 10 站方案约消耗 10 次，正常试用够用；用完当天会提示限流，第二天重置。地理编码、路径规划类额度高得多（约 5000 次/日）。想要更高搜索额度需企业认证或购买流量包。</div>' +
-      '<div class="hint">不填 Key 也能完整使用：应用内置了 110 个带坐标的真实店铺，离线照样给每个站点推荐不同的附近玩法。填了 Key 只是更全更实时。</div>' +
+      '<div class="hint">高德 Key 是可选的：不填也能用应用内置的 110 个带坐标真实店铺给每个站点推荐不同的附近玩法；填了会更全更实时。它和上方「AI 设置」里的 AI 密钥是两回事，AI 密钥是生成路线的必需项。</div>' +
       '<div class="m-actions">' +
       '<button class="btn btn-ghost" data-action="close-modal">取消</button>' +
       '<button class="btn btn-ghost" data-action="amap-test">测试连接</button>' +
@@ -1381,7 +1434,7 @@
     var s;
     try { s = await window.txDesktop.getSettings(); }
     catch (e) { toast('读取 AI 设置失败', true); return; }
-    showModal('<h3>AI 服务设置</h3>' +
+    showModal('<h3>AI 服务设置（核心规划引擎）</h3>' +
       '<p class="m-sub">支持 OpenAI 兼容的 chat completions 接口。' + (IS_WEB ? '密钥只存在你自己的浏览器里，每次请求由浏览器直接发往你填写的服务地址；接口需要允许网页跨域调用。' : '密钥写入本机 SQLite，由主进程保存与调用，不会下发到页面或其他成员。') + '</p>' +
       '<div class="ai-presets"><div class="ap-title">常见服务商（点一下自动填入接口地址和模型，再粘你自己的密钥）</div>' +
       '<button type="button" class="btn btn-ghost btn-sm" data-action="ai-preset" data-base="https://api.deepseek.com" data-model="deepseek-flash" data-name="DeepSeek">DeepSeek</button>' +
@@ -1394,7 +1447,7 @@
       '<input class="input" id="ai-model" value="' + esc(s.model || '') + '" placeholder="deepseek-flash"></div>' +
       '<div class="form-row"><label class="field-label">API 密钥 <span class="tiny muted" style="font-weight:400">（在服务商控制台申请的 Key，不是登录密码）</span></label>' +
       '<input class="input" id="ai-api-key" type="password" value="' + esc(s.apiKey || '') + '" placeholder="sk-...（DeepSeek 等以 sk- 开头）" autocomplete="off"></div>' +
-      '<div class="hint">切换服务商后建议点「测试连接」。测试与正式解读都会在本地留下调用记录（不含密钥）。未配置或断网时，路线仍可正常生成，只是不出 AI 文字解读。</div>' +
+      '<div class="hint">AI 规划是生成路线的核心步骤：决定去哪些点、先后顺序、每天怎么分，并写出每站玩法与建议。切换服务商后建议点「测试连接」；测试与正式规划都会在本地留下调用记录（不含密钥）。未配置密钥、密钥失效或断网时无法生成新路线，但已填写的表单与历史方案会保留。</div>' +
       '<div class="m-actions">' +
       '<button class="btn btn-ghost" data-action="close-modal">取消</button>' +
       '<button class="btn btn-ghost" data-action="ai-test">测试连接</button>' +
@@ -1403,13 +1456,14 @@
 
   // 首次使用 / 未填密钥时的说明：AI 密钥是什么、为什么应用不带、怎么申请怎么填
   function openAIHelp() {
-    showModal('<h3>AI 解读需要先填「AI 密钥」</h3>' +
-      '<p class="m-sub">「AI 密钥」不是本应用的账号或密码，而是你在 AI 模型服务商（DeepSeek、通义千问、智谱、OpenAI 等）控制台申请的一串调用凭证，通常以 <code>sk-</code> 开头。应用用它替你调用大模型，用量费用从你的服务商账户按量扣除（通常几毛钱一次）。</p>' +
+    showModal('<h3>AI 是核心规划引擎，需要先填「AI 密钥」</h3>' +
+      '<p class="m-sub">「同行」的路线不是用固定规则拼出来的：去哪些候选点、先去哪再去哪、每天怎么分、每天怎么玩，都由 AI 规划。所以没有可用的 AI，就无法生成新路线（程序不会用本地规则悄悄替代）；已填写的表单和已有方案都会保留。</p>' +
+      '<p class="m-sub">「AI 密钥」不是本应用的账号或密码，而是你在 AI 模型服务商（DeepSeek、通义千问、智谱、OpenAI 等）控制台申请的一串调用凭证，通常以 <code>sk-</code> 开头，按用量从你的服务商账户扣费（规划一条路线约几毛钱）。</p>' +
       '<div class="help-list">' +
       '<div><span class="h-num">1</span><span><b>为什么应用不内置 AI 密钥</b>AI 调用按 token 计费并绑定个人账户，公共 Key 会被刷爆或随时失效，所以只保留「本人填本人的 Key」，并只保存在本机（SQLite，加密存储）。</span></div>' +
       '<div><span class="h-num">2</span><span><b>怎么申请（以 DeepSeek 为例）</b>打开 <code>platform.deepseek.com</code> → 注册登录 → 左侧「API keys」→ 创建 API key → 立即复制 <code>sk-...</code>（只显示一次）→ 在「充值」里充少量余额。</span></div>' +
-      '<div><span class="h-num">3</span><span><b>在应用里怎么填</b>点右上角「AI 设置」→ 点一下「DeepSeek」自动填好接口地址 <code>https://api.deepseek.com</code> 和模型 <code>deepseek-flash</code> → 粘贴你的密钥 → 点「测试连接」→ 保存。回来再点「生成 AI 解读」就行。</span></div>' +
-      '<div><span class="h-num">4</span><span><b>不配也能正常用</b>路线、顺序、交通、费用、周边店铺、顺路推荐都不依赖 AI；AI 只负责把已生成的路线讲成「每天怎么玩、吃什么、怎么取舍」的文字解读。</span></div>' +
+      '<div><span class="h-num">3</span><span><b>在应用里怎么填</b>点右上角「AI 设置」→ 点一下「DeepSeek」自动填好接口地址 <code>https://api.deepseek.com</code> 和模型 <code>deepseek-flash</code> → 粘贴你的密钥 → 点「测试连接」→ 保存。</span></div>' +
+      '<div><span class="h-num">4</span><span><b>填好后怎么用</b>回到「自己出发」或房间，点「生成旅行路线」/「生成路线方案」，AI 会决定行程顺序与分天并写出每站玩法；交通、费用、顺路推荐由程序按坐标核算和补充。</span></div>' +
       '</div>' +
       '<div class="m-actions"><button class="btn btn-ghost" data-action="close-modal">稍后再说</button>' +
       '<button class="btn btn-primary" data-action="ai-help-settings">去填写 AI 设置 →</button></div>');
@@ -1424,8 +1478,9 @@
       await window.txDesktop.setSettings({ baseUrl: baseUrl, model: model, apiKey: apiKey });
       closeModal();
       state.aiNotice = IS_WEB ? 'AI 设置已保存到本机浏览器' : 'AI 设置已保存到本机 SQLite';
+      if (state.genError && isKeyError(state.genError.code)) state.genError = null;
       render();
-      toast('AI 设置已保存');
+      toast('AI 设置已保存，现在可以点「生成旅行路线」让 AI 规划了');
     } catch (e) { toast('保存失败：' + String(e && e.message || e), true); }
   }
 
@@ -1436,27 +1491,62 @@
     if (!baseUrl || !model || !apiKey) { toast('请先填完接口地址、模型与密钥', true); return; }
     try {
       await window.txDesktop.setSettings({ baseUrl: baseUrl, model: model, apiKey: apiKey });
-      toast('正在测试 AI 连接…');
+      toast('正在测试 AI 规划能力…');
       var r = await window.txDesktop.aiTest();
-      toast('连接成功：' + (r.model || model));
+      if (r && r.ok) toast('连接成功，AI 规划引擎可用（' + (r.model || model) + '）');
+      else toast('测试失败：' + String((r && (r.error || r.message)) || '未知错误'), true);
     } catch (e) { toast('测试失败：' + String(e && e.message || e), true); }
   }
 
-  function acceptSelected() {
+  async function acceptSelected() {
     var cur = currentPlan();
     if (!cur.plan) return;
     var sel = getSel(selKey(cur.target, cur.plan));
     var ids = Object.keys(sel).filter(function (k) { return sel[k]; });
     if (!ids.length) { toast('先勾选想加入的推荐', true); return; }
-    var r = cur.target === 'solo'
-      ? TX.generateSoloPlan(TX.normalizeForm(soloDraft().form), { acceptedIds: ids, reason: '采纳 ' + ids.length + ' 个顺路推荐' })
-      : TX.generateRoomPlan(cur.target, { acceptedIds: ids, reason: '采纳 ' + ids.length + ' 个顺路推荐' });
-    if (!r.ok) { toast(r.error, true); return; }
-    state.viewingVersion = null; state.selected = {}; state.activeTab = 'timeline'; state.recFilter = 'all';
-    state.aiError = ''; state.aiNotice = '';
-    render();
-    toast('已加入 ' + ids.length + ' 个地点，生成 V' + r.plan.version);
+    await runPlanFlow(cur.target === 'solo' ? 'solo' : 'room', {
+      acceptedIds: ids,
+      reason: '采纳 ' + ids.length + ' 个顺路推荐，由 AI 重新规划',
+      successText: function (plan) { return '已加入 ' + ids.length + ' 个地点，AI 生成 V' + plan.version; }
+    });
   }
+  async function runFitCompact() {
+    var cpFc = currentPlan();
+    if (!cpFc.plan || cpFc.target !== 'solo') { toast('多人房间请在偏好里把节奏改为「紧凑」后重新生成', true); return; }
+    var fitFc = cpFc.plan.dayFit || {};
+    var targetDays = fitFc.targetDays || cpFc.plan.days.length;
+    var dfc = soloDraft();
+    dfc.form.pace = '紧凑';
+    await runPlanFlow('solo', {
+      reason: '改为紧凑节奏，由 AI 尝试压回 ' + targetDays + ' 天',
+      successText: function (plan) {
+        return plan.days.length <= targetDays
+          ? '已改为紧凑节奏，AI 把行程控制在 ' + plan.days.length + ' 天'
+          : '已改为紧凑节奏，当前点位仍需 ' + plan.days.length + ' 天，可按新提示再删减';
+      }
+    });
+  }
+
+  async function runFitTrim(mode) {
+    var cpFt = currentPlan();
+    if (!cpFt.plan || cpFt.target !== 'solo' || !cpFt.plan.dayFit) return;
+    var fitFt = cpFt.plan.dayFit;
+    var namesFt = fitFt.removeList.map(function (x) { return x.name; });
+    if (mode === 'all') namesFt = namesFt.concat(fitFt.wishRemoveList.map(function (x) { return x.name; }));
+    if (!namesFt.length) return;
+    var dft = soloDraft();
+    dft.form.wishes = (dft.form.wishes || []).filter(function (w) { return namesFt.indexOf(w) < 0; });
+    await runPlanFlow('solo', {
+      removeNames: namesFt,
+      reason: '按建议去掉 ' + namesFt.length + ' 个点（' + namesFt.slice(0, 4).join('、') + (namesFt.length > 4 ? ' 等' : '') + '），由 AI 压回 ' + fitFt.targetDays + ' 天',
+      successText: function (plan) {
+        return plan.days.length <= fitFt.targetDays
+          ? '已去掉 ' + namesFt.length + ' 个点，AI 把行程排回 ' + plan.days.length + ' 天'
+          : '已去掉 ' + namesFt.length + ' 个点，当前仍需 ' + plan.days.length + ' 天';
+      }
+    });
+  }
+
   function render() {
     state.map = null;
     if (state.view === 'home') renderHome();
@@ -1534,7 +1624,7 @@
           '<div><span class="h-num">3</span><span><b>' + (IS_WEB ? '同一浏览器演示多人' : '一台电脑演示多人') + '</b>在房间页点「新标签页以同伴身份加入」，每个标签页就是一位独立成员，数据实时同步。</span></div>' +
           '<div><span class="h-num">4</span><span><b>跨设备传递</b>导出「房间快照」文件，对方在首页导入，即可接着协作。</span></div>' +
           '<div><span class="h-num">5</span><span><b>方案迭代</b>后来者提交偏好后，房间顶部会提示可更新；点更新生成 V2、V3，历史版本与差异都能回看。</span></div>' +
-          '<div><span class="h-num">6</span><span><b>AI 解读</b>生成路线后点「生成 AI 解读」，把已确定的路线讲成每天怎么玩、每站做什么、预算怎么取舍。它需要先在顶部「AI 设置」填你自己的 <b>AI 密钥</b>：即 DeepSeek、通义千问等服务商控制台申请的 API Key（如 <code>sk-...</code>，按量计费），不是本应用账号；不填不影响路线、交通、预算与推荐，只是不出 AI 文字解读。</span></div>' +
+          '<div><span class="h-num">6</span><span><b>AI 规划（核心）</b>点「生成旅行路线」后，AI 读取你的清单、候选地点、距离和预算，决定去哪些点、先去哪、每天怎么分，并写出每站玩法与建议；交通与费用由程序按坐标核算。先在顶部「AI 设置」填你自己的 <b>AI 密钥</b>（DeepSeek、通义千问等服务商控制台申请的 API Key，如 <code>sk-...</code>，按量计费，不是本应用账号）。没有可用 AI 时无法生成新路线（不会用规则算法替代），已填内容与历史方案保留。</span></div>' +
           '<div><span class="h-num">7</span><span><b>站点附近</b>每个站点的「这站附近能吃什么、逛什么」按该站坐标找 1–2 公里的具体店，不同站点内容不同。不配 Key 也能用内置 110 个真实店铺；想要更实时可在「高德设置」填 Web 服务 Key。</span></div>' +
           '<div><span class="h-num">8</span><span><b>数据说明</b>' + (IS_WEB ? '房间、成员、方案与 AI 调用记录保存在本机浏览器（localStorage），不上传服务器；换浏览器、清缓存或换设备都看不到原有数据，需要跨设备请用「导出房间快照」。' : '房间、成员、方案与 AI 调用记录保存在本机 SQLite 数据库；密钥由主进程加密保存，不会发给同伴。') + '</span></div>' +
           '</div><div class="m-actions"><button class="btn btn-primary" data-action="close-modal">知道了</button></div>');
@@ -1581,50 +1671,8 @@
         break;
       }
       case 'generate': doGenerate(); break;
-      case 'fit-compact': {
-        var cpFc = currentPlan();
-        if (!cpFc.plan || cpFc.target !== 'solo') { toast('多人房间请在偏好里把节奏改为「紧凑」后重新生成', true); break; }
-        var fitFc = cpFc.plan.dayFit || {};
-        var dfc = soloDraft();
-        dfc.form.pace = '紧凑';
-        var rfc = TX.generateSoloPlan(TX.normalizeForm(dfc.form), {
-          reason: '改为紧凑节奏，尝试压回 ' + (fitFc.targetDays || cpFc.plan.days.length) + ' 天'
-        });
-        if (!rfc.ok) { toast(rfc.error, true); break; }
-        state.viewingVersion = null; state.selected = {}; state.activeTab = 'timeline';
-        state.aiError = ''; state.aiNotice = '';
-        render();
-        toast(rfc.plan.days.length <= (fitFc.targetDays || rfc.plan.days.length)
-          ? '已改为紧凑节奏，行程控制在 ' + rfc.plan.days.length + ' 天'
-          : '已改为紧凑节奏，当前点位仍需 ' + rfc.plan.days.length + ' 天，可按新提示再删减', rfc.plan.days.length > (fitFc.targetDays || 99));
-        enrichNearbyWithAmap(rfc.plan, 'solo');
-        break;
-      }
-      case 'fit-trim': {
-        var cpFt = currentPlan();
-        if (!cpFt.plan || cpFt.target !== 'solo' || !cpFt.plan.dayFit) break;
-        var fitFt = cpFt.plan.dayFit;
-        var modeFt = el.getAttribute('data-mode') || 'rec';
-        var namesFt = fitFt.removeList.map(function (x) { return x.name; });
-        if (modeFt === 'all') namesFt = namesFt.concat(fitFt.wishRemoveList.map(function (x) { return x.name; }));
-        if (!namesFt.length) break;
-        var dft = soloDraft();
-        dft.form.wishes = (dft.form.wishes || []).filter(function (w) { return namesFt.indexOf(w) < 0; });
-        var rft = TX.generateSoloPlan(TX.normalizeForm(dft.form), {
-          removeNames: namesFt,
-          reason: '按建议去掉 ' + namesFt.length + ' 个点（' + namesFt.slice(0, 4).join('、') + (namesFt.length > 4 ? ' 等' : '') + '），压回 ' + fitFt.targetDays + ' 天'
-        });
-        if (!rft.ok) { toast(rft.error, true); break; }
-        state.viewingVersion = null; state.selected = {}; state.activeTab = 'timeline';
-        state.aiError = ''; state.aiNotice = '';
-        render();
-        toast(rft.plan.days.length <= fitFt.targetDays
-          ? '已去掉 ' + namesFt.length + ' 个点，行程回到 ' + rft.plan.days.length + ' 天'
-          : '已去掉 ' + namesFt.length + ' 个点，当前仍需 ' + rft.plan.days.length + ' 天', rft.plan.days.length > fitFt.targetDays);
-        enrichNearbyWithAmap(rft.plan, 'solo');
-        break;
-      }
-      case 'ai-generate': runAIInsight(); break;
+      case 'fit-compact': runFitCompact(); break;
+      case 'fit-trim': runFitTrim(el.getAttribute('data-mode') || 'rec'); break;
       case 'ai-settings': openAISettings(); break;
       case 'ai-help-settings': closeModal(); openAISettings(); break;
       case 'ai-preset': {

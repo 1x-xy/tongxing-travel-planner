@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld('txDesktop', {
   amapDirection: (p) => ipcRenderer.invoke('amap:direction', p),
   getStats: () => ipcRenderer.invoke('db:stats'),
   getDatabaseLocation: () => ipcRenderer.invoke('db:location'),
-  aiGenerate: (payload) => ipcRenderer.invoke('ai:generate', payload),
+  aiPlan: (brief) => ipcRenderer.invoke('ai:plan', brief),
   aiTest: () => ipcRenderer.invoke('ai:test'),
   appVersion: () => ipcRenderer.invoke('app:version'),
   newWindow: (query) => ipcRenderer.invoke('app:new-window', query),

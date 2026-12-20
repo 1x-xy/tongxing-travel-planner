@@ -934,13 +934,14 @@
     };
   }
 
-  /* ---------- 方案生成 ---------- */
-  function buildPlan(roomLike, opts) {
+  /* ---------- AI 核心规划：输入收集 → 候选池 → 给 AI 的简报 → 校验 AI 决策 ---------- */
+  // 把「成员偏好 + 已采纳地点 + 移除名单」整理成规划输入（与具体排法无关，只做事实收集）
+  function collectPlanInputs(roomLike, opts) {
     opts = opts || {};
     var base = buildBase(roomLike);
     if (!base) return { ok: false, error: '还没有人提交偏好，先填写至少一位成员的信息' };
     var prev = roomLike.plans && roomLike.plans.length ? roomLike.plans[roomLike.plans.length - 1] : null;
-    // removeNames：本次明确要剔除的站点（压缩天数时去掉顺路推荐/系统补充用）
+    // removeNames：本次明确要剔除的站点（压缩天数时去掉顺路推荐 / AI 补充点用）
     var removeSet = {};
     (opts.removeNames || []).forEach(function (n) { removeSet[n] = 1; });
     var inherited = prev ? (prev.acceptedSpots || []).filter(function (s) { return !removeSet[s.name]; }) : [];
@@ -967,56 +968,241 @@
     var excluded = {};
     acceptedSpots.forEach(function (s) { excluded[s.name] = 1; });
     Object.keys(removeSet).forEach(function (n) { excluded[n] = 1; });
-    // 统一排序：同城走环线（含时段软约束），跨城走单向串联
     var loop = base.returnToStart;
-    var allStops = base.rawStops.filter(function (s) { return !removeSet[s.name]; });
+    var required = base.rawStops.filter(function (s) { return !removeSet[s.name]; });
     acceptedSpots.forEach(function (s) {
-      if (!allStops.some(function (x) { return x.name === s.name; })) allStops.push(s);
-    });
-    var stops = orderStops(base.origin, allStops, {
-      localMode: base.localMode, loop: loop, slotWeight: base.localMode ? 3 : 0
+      if (!required.some(function (x) { return x.name === s.name; })) required.push(s);
     });
     var maxDays = Math.max.apply(null, base.members.map(function (m) { return num(m.form.days, 4); }));
+    var targetDays = Math.min(14, Math.max(1, Math.round(maxDays)));
     var pace = base.members[0].form.pace || '宽松';
-    var needDays = Math.max(1, Math.ceil(stops.length / (base.localMode ? 4 : 3)));
-    // 同城按停留总时长兜底：一天塞不下就自动拆天，每天各自成环
-    var totalStay = stops.reduce(function (a, s) { return a + (s.stay || 2); }, 0);
-    var timeDays = Math.max(1, Math.ceil(totalStay / (pace === '紧凑' ? 11 : 9)));
-    var days = Math.min(14, Math.max(Math.round(maxDays), needDays, base.localMode ? timeDays : 1));
-    // 点比天数少时先补足，再统一按停留时长均衡分到每天（不再把前两三天塞满、后面留空）
-    var filledCount = 0, blockedNames = Object.keys(removeSet);
-    if (stops.length < days) {
-      var beforeFill = stops.length;
-      stops = fillGapStops(stops, days, base, blockedNames);
-      filledCount = stops.length - beforeFill;
-      if (filledCount) {
-        stops = orderStops(base.origin, stops, {
-          localMode: base.localMode, loop: loop, slotWeight: base.localMode ? 3 : 0
-        });
+    return {
+      ok: true, base: base, prev: prev, removeSet: removeSet, acceptedSpots: acceptedSpots,
+      excluded: excluded, loop: loop, required: required, maxDays: maxDays, targetDays: targetDays, pace: pace
+    };
+  }
+
+  // AI 可选的补充候选池（必去清单之外的本城 / 途经城市高分点，按真实度、评分排序，坐标去重）
+  function candidatePool(inp) {
+    var base = inp.base, cities = [];
+    if (base.localMode) {
+      cities = [base.city || base.origin.city];
+    } else {
+      inp.required.forEach(function (s) {
+        if (s.city && s.city !== base.origin.city && cities.indexOf(s.city) < 0) cities.push(s.city);
+      });
+    }
+    var blocked = Object.keys(inp.removeSet);
+    var lists = cities.map(function (city) {
+      return (D.spotsForCity(city) || []).filter(function (sp) {
+        if (sp.type === '枢纽') return false;
+        for (var i = 0; i < inp.required.length; i++) {
+          var s = inp.required[i];
+          if (s.name === sp.name || samePlaceName(s.name, sp.name) || dist(s, sp) < 0.25) return false;
+        }
+        for (var k = 0; k < blocked.length; k++) if (samePlaceName(blocked[k], sp.name)) return false;
+        return true;
+      }).sort(function (a, b) {
+        return ((b.real ? 1 : 0) - (a.real ? 1 : 0)) || (b.rating - a.rating) || ((a.ticket || 0) - (b.ticket || 0));
+      });
+    });
+    var limit = Math.min(14, Math.max(5, inp.targetDays * 2 + 2 - inp.required.length));
+    var flat = [], round = 0, guard = 0;
+    while (flat.length < limit && guard++ < 50) {
+      var any = false;
+      for (var i = 0; i < lists.length && flat.length < limit; i++) {
+        if (round < lists[i].length) { any = true; flat.push(lists[i][round]); }
       }
+      if (!any) break;
+      round++;
     }
+    return flat.map(function (sp) {
+      var s = stopFromName(sp.name, 'autoFill', [], { city: sp.city });
+      s.autoFilled = true;
+      return s;
+    });
+  }
+
+  // 给 AI 的规划简报：只含候选事实、距离矩阵与约束，不替 AI 预先排序，也不给现成答案
+  function preparePlanBrief(roomLike, opts) {
+    opts = opts || {};
+    var inp = collectPlanInputs(roomLike, opts);
+    if (!inp.ok) return inp;
+    var base = inp.base;
+    var optional = candidatePool(inp);
+    var all = inp.required.concat(optional);
+    var matrix = all.map(function (a) {
+      return all.map(function (b) { return Math.round(dist(a, b) * 10) / 10; });
+    });
+    var budgets = base.members.map(function (m) { return num(m.form.budget, 3000); });
+    var brief = {
+      task: 'itinerary-plan',
+      mode: opts.mode === 'room' ? 'room' : 'solo',
+      tripType: base.tripType, localMode: base.localMode, city: base.city,
+      origin: { name: base.origin.name, city: base.origin.city, lat: Math.round(base.origin.lat * 1e4) / 1e4, lng: Math.round(base.origin.lng * 1e4) / 1e4 },
+      returnToStart: inp.loop,
+      targetDays: inp.targetDays, maxDays: 14, pace: inp.pace,
+      dayCapHours: inp.pace === '紧凑' ? 11 : 9,
+      budgetPerPerson: Math.min.apply(null, budgets),
+      members: base.members.map(function (m) {
+        return {
+          name: m.name, days: m.form.days, budget: m.form.budget, pace: m.form.pace,
+          transport: m.form.transport, interests: m.form.interests || []
+        };
+      }),
+      candidates: all.map(function (s) {
+        return {
+          name: s.name, city: s.city, type: s.type, stay: s.stay, ticket: s.ticket || 0,
+          rating: s.rating || 0, required: s.source !== 'autoFill', source: s.source || 'optional'
+        };
+      }),
+      distanceKm: matrix,
+      previous: inp.prev ? {
+        version: inp.prev.version,
+        days: (inp.prev.days || []).map(function (d) { return (d.stops || []).map(function (s) { return s.name; }); })
+      } : null
+    };
+    return { ok: true, brief: brief };
+  }
+
+  // 能否在 days 天内装下全部站点（每天站点数 ≤ countCap、停留时长合计 ≤ cap）。
+  // 用首次适应递减（FFD）找可行装箱：只有确实找到装法才返回 true，宁可放过也不误杀 AI 的合理分天
+  function canPackStops(list, days, cap, countCap) {
+    var bins = [];
+    for (var i = 0; i < days; i++) bins.push({ n: 0, h: 0 });
+    var sorted = list.slice().sort(function (a, b) { return (b.stay || 2) - (a.stay || 2); });
+    for (var k = 0; k < sorted.length; k++) {
+      var h = sorted[k].stay || 2, placed = false;
+      for (var b = 0; b < bins.length; b++) {
+        if (bins[b].n < countCap && bins[b].h + h <= cap + 0.001) {
+          bins[b].n++; bins[b].h += h; placed = true; break;
+        }
+      }
+      if (!placed) return false;
+    }
+    return true;
+  }
+
+  // 校验 AI 返回的分天行程：只认候选池里的地点，必去点一个不能少，只能在确实排不下时增加天数
+  function validateAIDecision(inp, decision) {
+    function bad(msg) { return { ok: false, code: 'AI_INVALID', error: msg }; }
+    if (!decision || typeof decision !== 'object' || !Array.isArray(decision.days)) {
+      return bad('AI 没有返回有效的每日行程，请重试');
+    }
+    var base = inp.base;
+    var pool = inp.required.concat(candidatePool(inp));
+    var byName = {};
+    pool.forEach(function (s) { byName[s.name] = s; });
+    function resolveName(raw) {
+      var n = String(raw == null ? '' : raw).trim().replace(/^[「『"'（(]+|[」』"'）)]+$/g, '');
+      if (byName[n]) return byName[n];
+      var hits = pool.filter(function (s) { return samePlaceName(s.name, n); });
+      return hits.length === 1 ? hits[0] : null;
+    }
+    if (decision.days.length < 1 || decision.days.length > 14) return bad('AI 返回的天数不在 1–14 天范围内，请重试');
+    if (decision.days.length < inp.targetDays) {
+      return bad('计划玩 ' + inp.targetDays + ' 天，AI 只排了 ' + decision.days.length + ' 天，请重新规划');
+    }
+    var cap = (inp.pace === '紧凑' ? 11 : 9) + 1.5;
+    var seen = {}, days = [], allStops = [];
+    for (var i = 0; i < decision.days.length; i++) {
+      var d = decision.days[i] || {};
+      var names = Array.isArray(d.stops) ? d.stops : [];
+      if (!names.length) return bad('AI 返回的第 ' + (i + 1) + ' 天没有安排地点，请重试');
+      if (names.length > 6) return bad('AI 把第 ' + (i + 1) + ' 天排了超过 6 个点，节奏过紧，请重试');
+      var ds = [], staySum = 0;
+      for (var j = 0; j < names.length; j++) {
+        var s = resolveName(names[j]);
+        if (!s) return bad('AI 返回了候选清单之外的地点「' + String(names[j]).slice(0, 24) + '」，已拒绝采用，请重试');
+        if (seen[s.name]) return bad('AI 把「' + s.name + '」重复安排了多次，请重试');
+        seen[s.name] = 1;
+        ds.push(s);
+        staySum += (s.stay || 2);
+      }
+      if (staySum > cap) {
+        return bad('AI 把第 ' + (i + 1) + ' 天排了约 ' + staySum + ' 小时，超过每天 ' + (inp.pace === '紧凑' ? 11 : 9) + ' 小时的上限，请重试');
+      }
+      var dayObj = { day: i + 1, stops: ds };
+      if (d.theme) dayObj.theme = String(d.theme).slice(0, 40);
+      if (d.note) dayObj.note = String(d.note).slice(0, 300);
+      days.push(dayObj);
+      allStops = allStops.concat(ds);
+    }
+    var missing = inp.required.filter(function (s) { return !seen[s.name]; });
+    if (missing.length) {
+      return bad('AI 漏掉了必去地点：' + missing.slice(0, 5).map(function (x) { return x.name; }).join('、') + '，请重新规划');
+    }
+    var countCap = base.localMode ? 4 : 3;
+    var capBase = inp.pace === '紧凑' ? 11 : 9;
+    if (days.length > inp.targetDays && canPackStops(allStops, inp.targetDays, capBase, countCap)) {
+      return bad('全部地点按计划 ' + inp.targetDays + ' 天本来排得下，AI 却排成了 ' + days.length + ' 天，请压缩回 ' + inp.targetDays + ' 天');
+    }
+    var added = allStops.filter(function (s) { return s.source === 'autoFill'; });
+    var stopNames = {};
+    allStops.forEach(function (s) { stopNames[s.name] = 1; });
+    var tips = (Array.isArray(decision.stopTips) ? decision.stopTips : []).filter(function (t) {
+      return t && stopNames[t.name];
+    }).slice(0, 30).map(function (t) {
+      return { name: t.name, tip: String(t.tip || '').slice(0, 200), time: String(t.time || '').slice(0, 20) };
+    });
+    var generatedAt = decision.generatedAt || Date.now();
+    var insight = {
+      overview: String(decision.overview || '').slice(0, 600),
+      dayRhythm: days.map(function (dd, idx) {
+        return {
+          day: 'Day ' + (idx + 1),
+          text: [dd.theme, dd.note].filter(Boolean).join('：') || '按顺序游玩，留出交通与用餐时间'
+        };
+      }),
+      stopTips: tips,
+      recommendationAdvice: String(decision.recommendationAdvice || '').slice(0, 200),
+      budgetAdvice: String(decision.budgetAdvice || '').slice(0, 200),
+      groupAdvice: String(decision.groupAdvice || '').slice(0, 200),
+      model: String(decision.model || ''), generatedAt: generatedAt, plannedBy: 'ai'
+    };
+    return {
+      ok: true, days: days, stops: allStops, insight: insight,
+      addedCount: added.length, addedNames: added.map(function (s) { return s.name; }),
+      aiDayReason: String(decision.dayReason || '').slice(0, 200)
+    };
+  }
+
+
+  /* ---------- 方案生成 ---------- */
+  function buildPlan(roomLike, opts) {
+    opts = opts || {};
+    var inp = collectPlanInputs(roomLike, opts);
+    if (!inp.ok) return inp;
+    if (!opts.aiDecision) {
+      return { ok: false, code: 'AI_REQUIRED', error: '路线规划由 AI 完成：请先在「AI 设置」填写 AI 密钥，再生成路线' };
+    }
+    var decision = validateAIDecision(inp, opts.aiDecision);
+    if (!decision.ok) return decision;
+    var base = inp.base, prev = inp.prev, loop = inp.loop;
+    var maxDays = inp.maxDays, pace = inp.pace, targetDays = inp.targetDays;
+    var days = decision.days.length;
+    var dayGroups = decision.days;
+    var stops = decision.stops;
     var dayReason = [];
-    if (days > Math.round(maxDays)) {
-      dayReason.push('按 ' + stops.length + ' 个点的停留时长，自动排成 ' + days + ' 天' +
-        (base.localMode ? '，每天从起点出发并回到起点' : ''));
+    if (decision.aiDayReason) dayReason.push(decision.aiDayReason);
+    if (days > targetDays) {
+      dayReason.push('原计划 ' + targetDays + ' 天，按全部地点的停留时长与每天上限，AI 排成 ' + days + ' 天' +
+        (base.localMode ? '（每天从起点出发并回到起点）' : ''));
     }
-    if (filledCount) {
-      dayReason.push('原清单只有 ' + (stops.length - filledCount) + ' 个点，为了让 ' + days +
-        ' 天每天都有安排，已从' + (base.localMode ? '本城' : '途经城市') + '高分点里补 ' + filledCount +
-        ' 个（标注「系统补充」），可按需替换');
+    if (decision.addedCount) {
+      dayReason.push('为让 ' + days + ' 天每天都有安排，AI 从' + (base.localMode ? '本城' : '途经城市') +
+        '高分候选里补了 ' + decision.addedCount + ' 个点（标注「AI 补充」），可按需替换');
     }
     dayReason = dayReason.join('；');
-    // 计划天数被顺路推荐撑大时，生成「压回计划天数」的建议（改紧凑 / 去掉哪些点）
-    var targetDays = Math.round(maxDays);
+    // 计划天数被顺路推荐 / AI 补充撑大时，生成「压回计划天数」的建议（改紧凑 / 去掉哪些点）
     var dayFit = buildDayFit(targetDays, days, stops, pace, base.localMode);
-    var dayGroups = splitDays(stops, days, pace);
     var legs = buildLegs(base.origin, stops, base.members, {
       localMode: base.localMode, loop: loop, dayGroups: dayGroups
     });
     var cost = computeCost(base.origin, stops, days, base.members, pace, {
       localMode: base.localMode, loop: loop, legs: legs
     });
-    var recs = recommendations(base.origin, stops, base.members, Object.keys(excluded), {
+    var recs = recommendations(base.origin, stops, base.members, Object.keys(inp.excluded), {
       localMode: base.localMode, city: base.city, loop: loop
     });
     attachActivities(stops);
@@ -1034,8 +1220,9 @@
       travelMinutes: travelMinutes,
       tripType: base.tripType, localMode: base.localMode,
       returnToStart: loop, city: base.city, dayReason: dayReason, dayFit: dayFit,
-      acceptedSpots: acceptedSpots, recommendations: recs,
-      dismissed: opts.dismissed || false, pace: pace, mode: cost.mode
+      acceptedSpots: inp.acceptedSpots, recommendations: recs,
+      dismissed: opts.dismissed || false, pace: pace, mode: cost.mode,
+      plannedBy: 'ai', aiInsight: decision.insight, aiModel: decision.insight.model || ''
     };
     plan.diff = diffPlans(prev, plan, roomLike);
     return { ok: true, plan: plan };
@@ -1198,7 +1385,7 @@
     allRooms: allRooms, exportRoom: exportRoom, importRoom: importRoom,
     generateRoomPlan: generateRoomPlan, generateSoloPlan: generateSoloPlan,
     setDismissed: setDismissed, needsUpdate: needsUpdate, resetSolo: resetSolo,
-    buildPlan: buildPlan,
+    buildPlan: buildPlan, preparePlanBrief: preparePlanBrief,
     applyAmapNearby: applyAmapNearby,
     recommendDestinations: recommendDestinations, cityProfile: cityProfile
   };

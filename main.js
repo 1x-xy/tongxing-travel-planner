@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const { LocalDatabase } = require('./db');
-const { callAI, testAI } = require('./ai');
+const { planAI, testAI } = require('./ai');
 const amap = require('./amap');
 
 // 内置 Key（可选）：没在设置里填、也没有环境变量时用它兜底
@@ -89,8 +89,15 @@ function registerIPC() {
   });
   ipcMain.handle('db:stats', () => database.stats());
   ipcMain.handle('db:location', () => database.file);
-  ipcMain.handle('ai:generate', async (_e, payload) => callAI(defaultSettings(), payload, database));
-  ipcMain.handle('ai:test', async () => testAI(defaultSettings(), database));
+  // AI 规划是核心流程：统一返回 { ok, decision } / { ok:false, code, message }，渲染层无需解析 IPC 抛错文本
+  ipcMain.handle('ai:plan', async (_e, brief) => {
+    try { return { ok: true, decision: await planAI(defaultSettings(), brief, database) }; }
+    catch (e) { return { ok: false, code: (e && e.code) || 'AI_ERROR', message: String((e && e.message) || e) }; }
+  });
+  ipcMain.handle('ai:test', async () => {
+    try { return await testAI(defaultSettings(), database); }
+    catch (e) { return { ok: false, code: (e && e.code) || 'AI_ERROR', error: String((e && e.message) || e) }; }
+  });
   ipcMain.handle('amap:status', () => ({ keySet: amap.hasKey(database) }));
   ipcMain.handle('amap:test', async () => amap.test(database));
   ipcMain.handle('amap:around', async (_e, p) => {

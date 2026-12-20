@@ -129,14 +129,20 @@
         .then(function (route) { return { ok: true, route: route }; })
         .catch(function (e) { return { ok: false, error: String((e && e.message) || e) }; });
     },
-    aiGenerate: function (payload) {
-      return window.TX_AI.callAI(aiSettings(), payload, null).catch(function (e) {
-        throw translateNetworkError(e);
+    aiPlan: function (brief) {
+      return window.TX_AI.planAI(aiSettings(), brief, null).then(function (decision) {
+        return { ok: true, decision: decision };
+      }, function (e) {
+        e = translateNetworkError(e);
+        return { ok: false, code: (e && e.code) || 'AI_ERROR', message: String((e && e.message) || e) };
       });
     },
     aiTest: function () {
-      return window.TX_AI.testAI(aiSettings(), null).catch(function (e) {
-        throw translateNetworkError(e);
+      return window.TX_AI.testAI(aiSettings(), null).then(function (r) {
+        return r;
+      }, function (e) {
+        e = translateNetworkError(e);
+        return { ok: false, code: (e && e.code) || 'AI_ERROR', error: String((e && e.message) || e) };
       });
     }
   };
