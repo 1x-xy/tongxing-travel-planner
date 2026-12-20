@@ -113,8 +113,11 @@ function registerIPC() {
       type: 'info',
       title: '本地数据位置',
       message: '房间、成员、方案版本与 AI 调用记录保存在本机 SQLite 数据库：\n' + database.file,
-      buttons: ['确定']
+      buttons: ['打开所在文件夹', '确定'],
+      defaultId: 1,
+      cancelId: 1
     });
+    if (result.response === 0) shell.showItemInFolder(database.file);
     return result.response;
   });
 }

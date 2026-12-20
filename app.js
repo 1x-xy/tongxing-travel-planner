@@ -1519,6 +1519,11 @@
         render(); window.scrollTo(0, 0);
         break;
       }
+      case 'show-db-location': {
+        if (window.txDesktop && window.txDesktop.showDatabaseLocation) window.txDesktop.showDatabaseLocation();
+        else toast('网页版数据保存在浏览器本地存储，没有数据库文件', true);
+        break;
+      }
       case 'show-rooms': state.view = 'home'; render(); window.scrollTo(0, 0); toast('房间列表在首页右下角'); break;
       case 'show-help':
         showModal('<h3>怎么用</h3><p class="m-sub">' + (IS_WEB ? '这是可以直接打开的网页版，房间、成员、方案版本和 AI 调用记录都保存在你自己的浏览器里。' : '这是可安装的桌面应用，房间、成员、方案版本和 AI 调用记录都保存在本机 SQLite 数据库。') + '</p>' +

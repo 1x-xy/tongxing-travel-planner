@@ -236,6 +236,8 @@ section('桌面应用结构');
   ok('页面提供 AI 设置入口', /data-action="ai-settings"/.test(index));
   ok('方案区提供 AI 解读入口', /data-action="ai-generate"/.test(app));
   ok('DeepSeek 预设与当前官方模型一致', /data-base="https:\/\/api\.deepseek\.com"[^>]*data-model="deepseek-flash"/.test(app));
+  ok('页脚提供查看数据库位置入口', /data-action="show-db-location"/.test(index) && /case 'show-db-location'/.test(app));
+  ok('数据库位置弹窗支持打开所在文件夹', /showItemInFolder/.test(main));
   ok('Electron Builder 配置 Windows NSIS 安装包', /nsis/.test(JSON.stringify(pkg.build)));
   ok('提供 start/test/dist 脚本', ['start', 'test', 'dist'].every((k) => pkg.scripts[k]));
 }

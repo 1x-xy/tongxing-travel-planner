@@ -13,3 +13,7 @@ tools/_*.js
 
 # 网页版构建产物（npm run build:web 生成，不入库）
 web/
+
+# 本地录屏素材与生成帧
+build/
+*.miora

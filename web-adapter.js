@@ -145,6 +145,8 @@
   function patchCopy() {
     var note = document.getElementById('storage-note');
     if (note) note.textContent = '数据保存在本机浏览器，不上传服务器';
+    var dbBtn = document.querySelector('[data-action="show-db-location"]');
+    if (dbBtn) dbBtn.style.display = 'none';
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', patchCopy);
   else patchCopy();
