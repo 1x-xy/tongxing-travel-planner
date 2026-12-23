@@ -35,10 +35,14 @@
 
 同一个前端也能直接跑在浏览器里，打开即用，不需要安装任何东西：
 
+**在线地址（固定链接，随版本更新覆盖同一站点）：** https://tongxing-travel-72387.app.workbuddy.host/?sharecode=KKUYXJDIWS
+
 ```bash
 npm run build:web        # 把前端打包到 web/
 npx serve web            # 或任意静态服务器
 ```
+
+> 更新线上网页版：改完前端后执行 `npm run build:web`，再把 `web/` 目录重新发布一次即可，链接不变、内容覆盖为最新版本。
 
 网页版的差异只有两处，核心规划逻辑与桌面版完全共用同一份代码：
 
